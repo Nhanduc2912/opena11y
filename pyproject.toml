@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opena11y"
+version = "0.1.0"
+description = "Zero-dependency open-source WCAG accessibility auditor, reporter, and auto-fix advisor."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+opena11y = "opena11y.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["opena11y*"]
