@@ -1,0 +1,98 @@
+"""Command-line interface for OpenA11y."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Sequence
+
+from opena11y import __version__
+from opena11y.fixer import fix_path
+from opena11y.models import Severity
+from opena11y.reporters import format_json, format_markdown, format_text
+from opena11y.rules import RULES_REGISTRY
+from opena11y.scanner import scan_path
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Create the root CLI parser for OpenA11y."""
+    parser = argparse.ArgumentParser(
+        prog="opena11y",
+        description="OpenA11y: zero-dependency WCAG accessibility auditor and auto-fix advisor.",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    scan_cmd = subparsers.add_parser("scan", help="Scan an HTML file or directory for WCAG issues.")
+    scan_cmd.add_argument("target", type=Path, help="HTML file or directory to scan.")
+    scan_cmd.add_argument(
+        "--format",
+        choices=["text", "json", "md"],
+        default="text",
+        help="Output report format.",
+    )
+    scan_cmd.add_argument(
+        "--fail-on",
+        choices=["critical", "serious", "moderate", "minor", "none"],
+        default="serious",
+        help="Exit non-zero if issues at or above this severity are found.",
+    )
+
+    fix_cmd = subparsers.add_parser("fix", help="Preview or apply safe accessibility auto-fixes.")
+    fix_cmd.add_argument("target", type=Path, help="HTML file or directory to fix.")
+    fix_mode = fix_cmd.add_mutually_exclusive_group()
+    fix_mode.add_argument("--dry-run", action="store_true", help="Preview fixes without modifying files (default).")
+    fix_mode.add_argument("--apply", action="store_true", help="Write safe fixes to disk.")
+    fix_cmd.add_argument("--lang", default="en", help="Default language tag for missing <html lang>.")
+
+    subparsers.add_parser("rules", help="List all supported WCAG accessibility rules.")
+    return parser
+
+
+def _should_fail(counts: dict[str, int], threshold: str) -> bool:
+    if threshold == "none":
+        return False
+    order = [Severity.CRITICAL.value, Severity.SERIOUS.value, Severity.MODERATE.value, Severity.MINOR.value]
+    idx = order.index(threshold)
+    return any(counts.get(sev, 0) > 0 for sev in order[: idx + 1])
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entry point."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "rules":
+        for rule in RULES_REGISTRY.values():
+            print(f"{rule.rule_id:<20} [{rule.severity.value:<8}] WCAG {rule.wcag:<18} {rule.title}")
+        return 0
+
+    if args.command == "scan":
+        try:
+            summary = scan_path(args.target)
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}")
+            return 2
+        if args.format == "json":
+            print(format_json(summary))
+        elif args.format == "md":
+            print(format_markdown(summary))
+        else:
+            print(format_text(summary))
+        return 1 if _should_fail(summary.counts_by_severity, args.fail_on) else 0
+
+    if args.command == "fix":
+        try:
+            changes = fix_path(args.target, apply=args.apply, default_lang=args.lang)
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}")
+            return 2
+        if not changes:
+            print("No safe auto-fixes needed.")
+            return 0
+        mode = "Applied" if args.apply else "Dry-run"
+        for ch in changes:
+            print(f"[{mode}] {ch.file_path}:{ch.line} ({ch.rule_id}) - {ch.description}")
+        return 0
+
+    return 1
