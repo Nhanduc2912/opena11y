@@ -1,0 +1,56 @@
+"""Unit tests for OpenA11y scanner, reporters, and auto-fixer."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from opena11y.fixer import fix_path
+from opena11y.reporters import format_json, format_markdown, format_text
+from opena11y.scanner import scan_path
+
+
+class ScannerAndFixerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp_dir.name)
+        self.sample = self.root / "index.html"
+        self.sample.write_text(
+            "<html><head><title>Hi</title></head><body><main><img src='a.png'></main></body></html>",
+            encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        self.tmp_dir.cleanup()
+
+    def test_scan_and_reporters(self) -> None:
+        summary = scan_path(self.root)
+        self.assertEqual(len(summary.files), 1)
+        self.assertEqual(summary.total_issues, 2)
+        self.assertEqual(summary.average_score, 75)
+
+        text_out = format_text(summary)
+        self.assertIn("Average Score: 75/100", text_out)
+
+        json_out = json.loads(format_json(summary))
+        self.assertEqual(json_out["total_issues"], 2)
+
+        md_out = format_markdown(summary)
+        self.assertIn("# OpenA11y Accessibility Report", md_out)
+
+    def test_fixer_dry_run_and_apply(self) -> None:
+        dry_changes = fix_path(self.sample, apply=False, default_lang="vi")
+        self.assertEqual(len(dry_changes), 2)
+        self.assertNotIn('lang="vi"', self.sample.read_text(encoding="utf-8"))
+
+        applied = fix_path(self.sample, apply=True, default_lang="vi")
+        self.assertEqual(len(applied), 2)
+        updated_summary = scan_path(self.sample)
+        self.assertEqual(updated_summary.total_issues, 0)
+        self.assertEqual(updated_summary.average_score, 100)
+
+
+if __name__ == "__main__":
+    unittest.main()
