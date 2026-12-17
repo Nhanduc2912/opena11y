@@ -1,0 +1,29 @@
+name: OpenA11y Accessibility Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  accessibility:
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install OpenA11y
+        run: pip install .
+      - name: Run OpenA11y Audit (SARIF)
+        continue-on-error: true
+        run: opena11y scan . --templates --format sarif --output opena11y.sarif
+      - name: Upload SARIF to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: opena11y.sarif
+      - name: Enforce accessibility gate
+        run: opena11y scan . --templates --fail-on serious

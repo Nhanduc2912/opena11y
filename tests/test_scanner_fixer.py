@@ -51,6 +51,19 @@ class ScannerAndFixerTests(unittest.TestCase):
         self.assertEqual(updated_summary.total_issues, 0)
         self.assertEqual(updated_summary.average_score, 100)
 
+    def test_fixer_removes_viewport_zoom_block(self) -> None:
+        vp = self.root / "viewport.html"
+        vp.write_text(
+            '<html lang="en"><head><title>VP</title>'
+            '<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">'
+            '</head><body><main>Ok</main></body></html>',
+            encoding="utf-8",
+        )
+        changes = fix_path(vp, apply=True)
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0].rule_id, "meta-viewport-zoom")
+        self.assertEqual(scan_path(vp).total_issues, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

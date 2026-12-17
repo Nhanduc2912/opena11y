@@ -8,16 +8,21 @@
 - [x] Safe auto-fix engine (`--dry-run` / `--apply`)
 - [x] CLI (`scan`, `fix`, `rules`) and unit/integration test suite
 
-## Phase 2: Deeper WCAG 2.2 & Media/Table/ARIA Rules
-- [ ] `iframe-title` (WCAG 4.1.2) and `media-captions` (`<video>`/`<audio>` tracks)
-- [ ] `table-headers` (`<th>` scope and `<caption>` checks)
-- [ ] `aria-valid-attr` and `aria-required-attr` validation
-- [ ] `skip-link` detection for keyboard navigation
-- [ ] CSS inline/hex color contrast ratio calculator (WCAG 1.4.3 AA/AAA)
+## Phase 2: Deeper WCAG 2.2 & Media/Table/ARIA Rules (Complete)
+- [x] `iframe-title` (WCAG 4.1.2) and `media-captions` (`<video>` caption tracks)
+- [x] `table-headers` (`<th>` presence and `scope` validation)
+- [x] `aria-valid-attr` and `aria-required-attr` validation
+- [x] `skip-link` detection for keyboard navigation & `tabindex-positive` checks
+- [x] CSS inline/stylesheet color contrast ratio calculator (WCAG 1.4.3 AA)
 
-## Phase 3: Ecosystem & Community Integrations
-- [ ] SARIF v2.1.0 reporter for GitHub Code Scanning
-- [ ] Self-contained HTML visual report generator
-- [ ] `.opena11yignore` and config file (`.opena11y.json`) support
-- [ ] JSX / TSX / Vue template attribute extraction
-- [ ] Pre-commit hook & GitHub Action workflow templates
+## Phase 3: Ecosystem & Community Integrations (Complete)
+- [x] SARIF v2.1.0 reporter for GitHub Code Scanning
+- [x] Self-contained HTML visual report generator
+- [x] `.opena11yignore` and config file (`.opena11y.json`) support
+- [x] JSX / TSX / Vue template attribute extraction
+- [x] Pre-commit hook & GitHub Action workflow templates
+
+## Phase 4: Next Community Milestones
+- [ ] WCAG 2.2 target-size & focus-appearance CSS heuristics
+- [ ] Multi-file CSS stylesheet resolution (`<link rel="stylesheet">`)
+- [ ] Interactive TUI / HTML diff preview for auto-fixes

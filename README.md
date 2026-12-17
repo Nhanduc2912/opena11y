@@ -2,27 +2,48 @@
 
 **Zero-dependency, offline-first WCAG accessibility auditor, reporter, and safe auto-fix advisor for communities, nonprofits, educators, and web developers.**
 
-Many community websites, open-source docs, and educational portals miss basic accessibility requirements (missing `alt` text, unlabeled form inputs, skipped headings, disabled zoom, missing `lang` attributes). OpenA11y runs in milliseconds with Python's standard library—no headless browser required—to catch issues early, explain *why* they matter, and help fix them.
+Many community websites, open-source docs, and educational portals miss basic accessibility requirements (missing `alt` text, unlabeled form inputs, skipped headings, disabled zoom, low contrast, missing ARIA attributes, or missing `lang` attributes). OpenA11y runs in milliseconds with Python's standard library—no headless browser required—to catch issues early, explain *why* they matter, and help fix them.
 
-## Features (v0.1.0)
-- **10 Core WCAG 2.1/2.2 Rules**: `html-lang`, `page-title`, `img-alt`, `form-label`, `heading-order`, `link-name`, `button-name`, `landmark-main`, `meta-viewport-zoom`, `duplicate-id`.
-- **Actionable Reports**: Output in `text`, `json`, or `md` (Markdown) with an overall 0–100 accessibility score.
-- **Safe Auto-Fix**: Preview (`--dry-run`) or apply (`--apply`) safe fixes such as adding missing `lang="en"` or `alt` attributes.
-- **CI-Ready Exit Codes**: Exits non-zero when critical or serious issues are found.
+## Features
+- **18 WCAG 2.1/2.2 Rules**:
+  - Document & Navigation: `html-lang`, `page-title`, `landmark-main`, `heading-order`, `skip-link`, `meta-viewport-zoom`, `duplicate-id`, `tabindex-positive`.
+  - Media, Forms & Tables: `img-alt`, `form-label`, `link-name`, `button-name`, `iframe-title`, `media-captions`, `table-headers`.
+  - ARIA & Visual Contrast: `aria-valid-attr`, `aria-required-attr`, `color-contrast` (supports hex, `rgb()`/`rgba()`, `hsl()`/`hsla()`, CSS named colors, alpha compositing, inline styles, and `<style>` rules).
+- **Actionable Reports**: Output in `text`, `json`, `md` (Markdown), `sarif` (SARIF v2.1.0 for GitHub Code Scanning), or self-contained `html` with `--output`.
+- **Framework Template Support**: Scan `.jsx`, `.tsx`, and `.vue` components directly or across directories via `--templates`.
+- **Project Configuration**: Customize rules, thresholds, and exclusions using `.opena11y.json` and `.opena11yignore`.
+- **Safe Auto-Fix**: Preview (`--dry-run`) or apply (`--apply`) non-destructive fixes (`html-lang`, `img-alt`, `meta-viewport-zoom`).
+- **CI-Ready**: Pre-commit hook (`.pre-commit-hooks.yaml`), GitHub Actions workflow template (`examples/ci/opena11y-workflow.yml`), and configurable `--fail-on` severity gates.
 
 ## Quick Start
 ```bash
 # Scan a directory or HTML file
 python -m opena11y scan examples/
 
-# Output a Markdown report
-python -m opena11y scan examples/ --format md
+# Include JSX, TSX, and Vue templates and write a visual HTML report
+python -m opena11y scan src/ --templates --format html --output a11y-report.html
+
+# Generate SARIF v2.1.0 output for GitHub Code Scanning
+python -m opena11y scan . --format sarif --output opena11y.sarif
 
 # Preview safe auto-fixes
 python -m opena11y fix examples/bad_page.html --dry-run
 
 # List all supported WCAG rules
 python -m opena11y rules
+```
+
+## Configuration (`.opena11y.json`)
+```json
+{
+  "rules": {
+    "skip-link": "off"
+  },
+  "ignore": ["dist/**", "vendor/**"],
+  "failOn": "serious",
+  "defaultLang": "en",
+  "includeTemplates": true
+}
 ```
 
 ## Running Tests
