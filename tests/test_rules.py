@@ -65,6 +65,98 @@ class RuleEngineTests(unittest.TestCase):
         }
         self.assertEqual(found, expected)
 
+    def test_iframe_media_and_table_rules(self) -> None:
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Media & Tables</title></head>
+        <body>
+          <main>
+            <iframe src="https://example.com"></iframe>
+            <video src="clip.mp4" controls></video>
+            <table><tr><td>Cell 1</td><td>Cell 2</td></tr></table>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(set(self._rule_ids(bad_html)), {"iframe-title", "media-captions", "table-headers"})
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Accessible Media & Tables</title></head>
+        <body>
+          <main>
+            <iframe src="https://example.com" title="Map widget"></iframe>
+            <video src="clip.mp4" controls>
+              <track kind="captions" src="clip.vtt" srclang="en">
+            </video>
+            <table>
+              <caption>Schedule</caption>
+              <tr><th scope="col">Day</th><th scope="col">Event</th></tr>
+              <tr><td>Mon</td><td>Workshop</td></tr>
+            </table>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
+    def test_table_invalid_scope(self) -> None:
+        html = """<html lang="en"><head><title>T</title></head><body><main>
+        <table><tr><th scope="column">Name</th></tr><tr><td>A</td></tr></table>
+        </main></body></html>"""
+        self.assertEqual(self._rule_ids(html), ["table-headers"])
+
+    def test_aria_valid_and_required_attr_rules(self) -> None:
+        bad_html = """<html lang="en"><head><title>ARIA</title></head><body><main>
+          <div role="switch" aria-labelled="Toggle" aria-hidden="yes">Toggle</div>
+          <div role="slider" aria-label="Volume"></div>
+        </main></body></html>"""
+        issues = run_rules(parse_html(bad_html), "test.html", bad_html)
+        rule_ids = [i.rule_id for i in issues]
+        self.assertEqual(rule_ids.count("aria-valid-attr"), 2)
+        self.assertEqual(rule_ids.count("aria-required-attr"), 2)
+
+        good_html = """<html lang="en"><head><title>ARIA</title></head><body><main>
+          <div role="switch" aria-label="Dark mode" aria-checked="false">Dark mode</div>
+          <div role="slider" aria-label="Volume" aria-valuenow="50" aria-valuemin="0" aria-valuemax="100"></div>
+        </main></body></html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
+    def test_skip_link_and_tabindex_positive(self) -> None:
+        bad_html = """<html lang="en"><head><title>Nav</title></head><body>
+          <nav><a href="/home">Home</a></nav>
+          <main id="content"><button tabindex="3">Jump</button></main>
+        </body></html>"""
+        self.assertEqual(set(self._rule_ids(bad_html)), {"skip-link", "tabindex-positive"})
+
+        good_html = """<html lang="en"><head><title>Nav</title></head><body>
+          <a href="#content">Skip to main content</a>
+          <nav><a href="/home">Home</a></nav>
+          <main id="content"><button tabindex="0">Jump</button></main>
+        </body></html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
+    def test_color_contrast_inline_and_stylesheet(self) -> None:
+        bad_html = """<html lang="en"><head><title>Contrast</title>
+          <style>.low { color: #aaaaaa; background-color: #ffffff; }</style>
+        </head><body><main>
+          <p class="low">Hard to read</p>
+          <p style="color: #777; background-color: #888;">Very low contrast</p>
+        </main></body></html>"""
+        issues = run_rules(parse_html(bad_html), "test.html", bad_html)
+        self.assertEqual([i.rule_id for i in issues], ["color-contrast", "color-contrast"])
+
+        good_html = """<html lang="en"><head><title>Contrast</title>
+          <style>.high { color: #111111; background-color: #ffffff; }</style>
+        </head><body><main>
+          <p class="high">Easy to read</p>
+          <h1 style="color: #767676; background-color: #ffffff;">Large heading passes AA</h1>
+        </main></body></html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
+    def test_disabled_rules_filtering(self) -> None:
+        html = "<html><head><title>Hi</title></head><body><main></main></body></html>"
+        issues = run_rules(parse_html(html), "test.html", html, disabled_rules={"html-lang"})
+        self.assertEqual(issues, [])
+
 
 if __name__ == "__main__":
     unittest.main()

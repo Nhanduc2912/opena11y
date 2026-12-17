@@ -4,11 +4,76 @@ from __future__ import annotations
 
 from typing import Callable
 
+from opena11y.contrast import (
+    BLACK,
+    WHITE,
+    RGBA,
+    composite_over,
+    contrast_ratio,
+    is_large_text,
+    meets_wcag_aa,
+    parse_color,
+    parse_declarations,
+    parse_stylesheet_rules,
+)
 from opena11y.models import Issue, RuleInfo, Severity
 from opena11y.parser import HtmlNode
 
 
 RuleFunc = Callable[[HtmlNode, str, list[str]], list[Issue]]
+
+# WAI-ARIA 1.2 global, widget, live-region, drag-and-drop, and relationship attributes.
+VALID_ARIA_ATTRS: frozenset[str] = frozenset({
+    "aria-activedescendant", "aria-atomic", "aria-autocomplete", "aria-braillelabel",
+    "aria-brailleroledescription", "aria-busy", "aria-checked", "aria-colcount",
+    "aria-colindex", "aria-colindextext", "aria-colspan", "aria-controls",
+    "aria-current", "aria-describedby", "aria-description", "aria-details",
+    "aria-disabled", "aria-dropeffect", "aria-errormessage", "aria-expanded",
+    "aria-flowto", "aria-grabbed", "aria-haspopup", "aria-hidden",
+    "aria-invalid", "aria-keyshortcuts", "aria-label", "aria-labelledby",
+    "aria-level", "aria-live", "aria-modal", "aria-multiline",
+    "aria-multiselectable", "aria-orientation", "aria-owns", "aria-placeholder",
+    "aria-posinset", "aria-pressed", "aria-readonly", "aria-relevant",
+    "aria-required", "aria-roledescription", "aria-rowcount", "aria-rowindex",
+    "aria-rowindextext", "aria-rowspan", "aria-selected", "aria-setsize",
+    "aria-sort", "aria-valuemax", "aria-valuemin", "aria-valuenow",
+    "aria-valuetext",
+})
+
+ARIA_ENUM_VALUES: dict[str, frozenset[str]] = {
+    "aria-atomic": frozenset({"true", "false"}),
+    "aria-busy": frozenset({"true", "false"}),
+    "aria-disabled": frozenset({"true", "false"}),
+    "aria-hidden": frozenset({"true", "false"}),
+    "aria-modal": frozenset({"true", "false"}),
+    "aria-multiline": frozenset({"true", "false"}),
+    "aria-multiselectable": frozenset({"true", "false"}),
+    "aria-readonly": frozenset({"true", "false"}),
+    "aria-required": frozenset({"true", "false"}),
+    "aria-expanded": frozenset({"true", "false", "undefined"}),
+    "aria-selected": frozenset({"true", "false", "undefined"}),
+    "aria-checked": frozenset({"true", "false", "mixed", "undefined"}),
+    "aria-pressed": frozenset({"true", "false", "mixed", "undefined"}),
+    "aria-live": frozenset({"off", "polite", "assertive"}),
+    "aria-current": frozenset({"page", "step", "location", "date", "time", "true", "false"}),
+    "aria-invalid": frozenset({"true", "false", "grammar", "spelling"}),
+    "aria-haspopup": frozenset({"false", "true", "menu", "listbox", "tree", "grid", "dialog"}),
+}
+
+ROLE_REQUIRED_ARIA: dict[str, tuple[str, ...]] = {
+    "checkbox": ("aria-checked",),
+    "menuitemcheckbox": ("aria-checked",),
+    "switch": ("aria-checked",),
+    "radio": ("aria-checked",),
+    "menuitemradio": ("aria-checked",),
+    "combobox": ("aria-expanded",),
+    "heading": ("aria-level",),
+    "option": ("aria-selected",),
+    "slider": ("aria-valuenow",),
+    "scrollbar": ("aria-valuenow",),
+}
+
+VALID_TH_SCOPES: frozenset[str] = frozenset({"col", "row", "colgroup", "rowgroup"})
 
 RULES_REGISTRY: dict[str, RuleInfo] = {
     "html-lang": RuleInfo(
@@ -91,6 +156,70 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="Duplicate IDs break label associations, ARIA references, and anchor navigation.",
         suggestion="Ensure every id attribute value is unique within the document.",
     ),
+    "iframe-title": RuleInfo(
+        rule_id="iframe-title",
+        title="<iframe> elements must have an accessible title",
+        wcag="4.1.2 / 2.4.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Screen readers use the iframe title attribute to identify embedded content.",
+        suggestion="Add a concise title=\"...\" (or aria-label) describing the embedded frame.",
+    ),
+    "media-captions": RuleInfo(
+        rule_id="media-captions",
+        title="Video elements must provide captions",
+        wcag="1.2.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Deaf and hard-of-hearing users need synchronized captions for audio in video content.",
+        suggestion="Add a <track kind=\"captions\" src=\"...\" srclang=\"en\"> child inside <video>.",
+    ),
+    "table-headers": RuleInfo(
+        rule_id="table-headers",
+        title="Data tables must have valid header cells",
+        wcag="1.3.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Tables without <th> headers or with invalid scope attributes prevent screen readers from announcing cell context.",
+        suggestion="Add <th scope=\"col\"> or <th scope=\"row\"> headers (or role=\"presentation\" for layout tables).",
+    ),
+    "aria-valid-attr": RuleInfo(
+        rule_id="aria-valid-attr",
+        title="ARIA attributes and values must be valid",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Misspelled aria-* attributes or invalid values are ignored or misinterpreted by assistive tech.",
+        suggestion="Use valid WAI-ARIA 1.2 attribute names and permitted values.",
+    ),
+    "aria-required-attr": RuleInfo(
+        rule_id="aria-required-attr",
+        title="Elements with ARIA roles must have required attributes",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.CRITICAL,
+        description="Interactive ARIA roles require specific state/value attributes (e.g., aria-checked on role=\"switch\").",
+        suggestion="Add the required ARIA attributes for the element's declared role.",
+    ),
+    "skip-link": RuleInfo(
+        rule_id="skip-link",
+        title="Pages with navigation should provide a skip link",
+        wcag="2.4.1 (Level A)",
+        severity=Severity.MODERATE,
+        description="Keyboard-only users need an early skip link to bypass repeated navigation blocks.",
+        suggestion="Add <a href=\"#main-content\">Skip to main content</a> before <nav> targeting an element id.",
+    ),
+    "tabindex-positive": RuleInfo(
+        rule_id="tabindex-positive",
+        title="Avoid positive tabindex values",
+        wcag="2.4.3 (Level A)",
+        severity=Severity.SERIOUS,
+        description="tabindex values greater than 0 override natural DOM focus order and confuse keyboard users.",
+        suggestion="Use tabindex=\"0\" or tabindex=\"-1\" and order interactive elements logically in the DOM.",
+    ),
+    "color-contrast": RuleInfo(
+        rule_id="color-contrast",
+        title="Text must meet WCAG AA color contrast ratios",
+        wcag="1.4.3 (Level AA)",
+        severity=Severity.SERIOUS,
+        description="Low contrast between text and background makes content difficult or impossible to read.",
+        suggestion="Adjust foreground/background colors to reach at least 4.5:1 (or 3.0:1 for large text).",
+    ),
 }
 
 
@@ -113,6 +242,14 @@ def _make_issue(rule_id: str, message: str, file_path: str, line: int, col: int,
         column=col,
         snippet=_snippet(lines, line),
     )
+
+
+def _is_hidden_node(node: HtmlNode) -> bool:
+    if node.has_attr("hidden"):
+        return True
+    if (node.attr("aria-hidden") or "").strip().lower() == "true":
+        return True
+    return False
 
 
 def check_html_lang(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
@@ -145,8 +282,7 @@ def check_img_alt(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issu
     for node in root.walk():
         if node.tag == "img":
             role = (node.attr("role") or "").strip().lower()
-            aria_hidden = (node.attr("aria-hidden") or "").strip().lower()
-            if role == "presentation" or aria_hidden == "true":
+            if role in {"presentation", "none"} or _is_hidden_node(node):
                 continue
             if not node.has_attr("alt") or node.attr("alt") is None:
                 issues.append(_make_issue("img-alt", "<img> element is missing an alt attribute.", file_path, node.line, node.column, lines))
@@ -173,7 +309,6 @@ def check_form_label(root: HtmlNode, file_path: str, lines: list[str]) -> list[I
         node_id = (node.attr("id") or "").strip()
         if node_id and node_id in label_for_ids:
             continue
-        # Check if wrapped inside a <label>
         parent = node.parent
         wrapped = False
         while parent is not None:
@@ -277,25 +412,323 @@ def check_duplicate_id(root: HtmlNode, file_path: str, lines: list[str]) -> list
     return issues
 
 
-ALL_RULE_CHECKS: list[RuleFunc] = [
-    check_html_lang,
-    check_page_title,
-    check_img_alt,
-    check_form_label,
-    check_heading_order,
-    check_link_name,
-    check_button_name,
-    check_landmark_main,
-    check_meta_viewport_zoom,
-    check_duplicate_id,
-]
-
-
-def run_rules(root: HtmlNode, file_path: str, html_text: str) -> list[Issue]:
-    """Run all WCAG rules on a parsed HTML tree and return sorted issues."""
-    lines = html_text.splitlines()
+def check_iframe_title(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     issues: list[Issue] = []
-    for check in ALL_RULE_CHECKS:
+    for node in root.walk():
+        if node.tag != "iframe":
+            continue
+        role = (node.attr("role") or "").strip().lower()
+        if role in {"presentation", "none"} or _is_hidden_node(node):
+            continue
+        has_name = bool(
+            (node.attr("title") or "").strip()
+            or (node.attr("aria-label") or "").strip()
+            or (node.attr("aria-labelledby") or "").strip()
+        )
+        if not has_name:
+            issues.append(_make_issue("iframe-title", "<iframe> element is missing a non-empty title attribute.", file_path, node.line, node.column, lines))
+    return issues
+
+
+def check_media_captions(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "video":
+            continue
+        if node.has_attr("muted") or _is_hidden_node(node):
+            continue
+        has_captions = any(
+            child.tag == "track"
+            and (child.attr("kind") or "").strip().lower() in {"captions", "subtitles"}
+            for child in node.walk()
+        )
+        if not has_captions and not (node.attr("aria-describedby") or "").strip():
+            issues.append(_make_issue("media-captions", "<video> element has no <track kind=\"captions\"> or subtitles track.", file_path, node.line, node.column, lines))
+    return issues
+
+
+def check_table_headers(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "table":
+            continue
+        role = (node.attr("role") or "").strip().lower()
+        if role in {"presentation", "none"} or _is_hidden_node(node):
+            continue
+        # Only inspect cells belonging directly to this table (avoid nested table cross-talk)
+        ths: list[HtmlNode] = []
+        stack = list(node.children)
+        while stack:
+            curr = stack.pop(0)
+            if curr.tag == "table":
+                continue
+            if curr.tag == "th":
+                ths.append(curr)
+            stack[0:0] = curr.children
+        if not ths:
+            issues.append(_make_issue("table-headers", "Data <table> does not contain any <th> header cells.", file_path, node.line, node.column, lines))
+            continue
+        for th in ths:
+            if th.has_attr("scope"):
+                scope = (th.attr("scope") or "").strip().lower()
+                if scope not in VALID_TH_SCOPES:
+                    issues.append(_make_issue(
+                        "table-headers",
+                        f"<th> has invalid scope='{th.attr('scope')}' (expected col, row, colgroup, or rowgroup).",
+                        file_path,
+                        th.line,
+                        th.column,
+                        lines,
+                    ))
+    return issues
+
+
+def check_aria_valid_attr(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        for attr_name, attr_val in node.attrs.items():
+            if not attr_name.startswith("aria-"):
+                continue
+            if attr_name not in VALID_ARIA_ATTRS:
+                issues.append(_make_issue(
+                    "aria-valid-attr",
+                    f"Unknown or invalid ARIA attribute '{attr_name}' on <{node.tag}>.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+                continue
+            allowed = ARIA_ENUM_VALUES.get(attr_name)
+            if allowed is not None:
+                val_clean = (attr_val or "").strip().lower()
+                if val_clean not in allowed:
+                    issues.append(_make_issue(
+                        "aria-valid-attr",
+                        f"Invalid value '{attr_val or ''}' for {attr_name} on <{node.tag}>.",
+                        file_path,
+                        node.line,
+                        node.column,
+                        lines,
+                    ))
+    return issues
+
+
+def check_aria_required_attr(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        raw_role = (node.attr("role") or "").strip().lower()
+        if not raw_role:
+            continue
+        primary_role = raw_role.split()[0]
+        required = ROLE_REQUIRED_ARIA.get(primary_role)
+        if not required:
+            continue
+        # Native <input type="checkbox|radio"> and <h1>-<h6>/<option> carry implicit semantics
+        if primary_role in {"checkbox", "radio"} and node.tag == "input":
+            input_type = (node.attr("type") or "").strip().lower()
+            if input_type == primary_role:
+                continue
+        if primary_role == "heading" and node.tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+            continue
+        if primary_role == "option" and node.tag == "option":
+            continue
+        missing = [attr for attr in required if not (node.attr(attr) or "").strip()]
+        if missing:
+            issues.append(_make_issue(
+                "aria-required-attr",
+                f"Element <{node.tag}> with role='{primary_role}' is missing required attribute(s): {', '.join(missing)}.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_skip_link(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    nodes = root.walk()
+    main_idx = next(
+        (idx for idx, n in enumerate(nodes) if n.tag == "main" or (n.attr("role") or "").strip().lower() == "main"),
+        None,
+    )
+    if main_idx is None:
+        return []
+    before_main = nodes[:main_idx]
+    has_nav_before_main = any(
+        n.tag == "nav" or (n.attr("role") or "").strip().lower() == "navigation"
+        for n in before_main
+    )
+    if not has_nav_before_main:
+        return []
+    all_ids = {(n.attr("id") or "").strip() for n in nodes if (n.attr("id") or "").strip()}
+    for n in before_main:
+        if n.tag == "a":
+            href = (n.attr("href") or "").strip()
+            if href.startswith("#") and len(href) > 1 and href[1:] in all_ids:
+                return []
+    nav_node = next(
+        n for n in before_main if n.tag == "nav" or (n.attr("role") or "").strip().lower() == "navigation"
+    )
+    return [_make_issue(
+        "skip-link",
+        "Document has <nav> before <main> without a valid skip link targeting an element id.",
+        file_path,
+        nav_node.line,
+        nav_node.column,
+        lines,
+    )]
+
+
+def check_tabindex_positive(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if not node.has_attr("tabindex"):
+            continue
+        raw = (node.attr("tabindex") or "").strip()
+        try:
+            val = int(raw)
+        except ValueError:
+            continue
+        if val > 0:
+            issues.append(_make_issue(
+                "tabindex-positive",
+                f"Element <{node.tag}> uses positive tabindex='{val}', disrupting keyboard focus order.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def _collect_stylesheet_rules(root: HtmlNode) -> dict[str, dict[str, str]]:
+    merged: dict[str, dict[str, str]] = {}
+    for node in root.walk():
+        if node.tag == "style":
+            css_text = " ".join(node.text_parts)
+            for sel, decls in parse_stylesheet_rules(css_text).items():
+                merged.setdefault(sel, {}).update(decls)
+    return merged
+
+
+def _node_css_declarations(node: HtmlNode, sheet_rules: dict[str, dict[str, str]]) -> dict[str, str]:
+    decls: dict[str, str] = {}
+    if node.tag in sheet_rules:
+        decls.update(sheet_rules[node.tag])
+    class_attr = (node.attr("class") or "").strip()
+    for cls in class_attr.split():
+        for sel in (f".{cls.lower()}", f"{node.tag}.{cls.lower()}"):
+            if sel in sheet_rules:
+                decls.update(sheet_rules[sel])
+    node_id = (node.attr("id") or "").strip().lower()
+    if node_id:
+        for sel in (f"#{node_id}", f"{node.tag}#{node_id}"):
+            if sel in sheet_rules:
+                decls.update(sheet_rules[sel])
+    inline = node.attr("style")
+    if inline:
+        decls.update(parse_declarations(inline))
+    return decls
+
+
+def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    sheet_rules = _collect_stylesheet_rules(root)
+    issues: list[Issue] = []
+
+    def visit(
+        node: HtmlNode,
+        inherited_fg: RGBA,
+        inherited_bg: RGBA,
+        inherited_font: dict[str, str],
+        has_explicit_color: bool,
+    ) -> None:
+        if node.tag in {"head", "script", "style", "noscript", "template", "svg"} or _is_hidden_node(node):
+            return
+
+        decls = _node_css_declarations(node, sheet_rules)
+        fg = inherited_fg
+        bg = inherited_bg
+        explicit = has_explicit_color
+
+        if "background-color" in decls:
+            parsed_bg = parse_color(decls["background-color"])
+            if parsed_bg is not None and parsed_bg.a > 0.0:
+                bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
+                explicit = True
+        elif "background" in decls:
+            parsed_bg = parse_color(decls["background"])
+            if parsed_bg is not None and parsed_bg.a > 0.0:
+                bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
+                explicit = True
+
+        if "color" in decls:
+            parsed_fg = parse_color(decls["color"])
+            if parsed_fg is not None:
+                fg = parsed_fg
+                explicit = True
+
+        merged_font = dict(inherited_font)
+        for prop in ("font-size", "font-weight"):
+            if prop in decls:
+                merged_font[prop] = decls[prop]
+
+        if explicit and node.text_parts and not node.tag.startswith("#"):
+            large = is_large_text(node.tag, merged_font)
+            ratio = contrast_ratio(fg, bg)
+            if not meets_wcag_aa(ratio, large_text=large):
+                required = 3.0 if large else 4.5
+                issues.append(_make_issue(
+                    "color-contrast",
+                    f"Insufficient color contrast {ratio:.2f}:1 on <{node.tag}> (WCAG AA requires >= {required:.1f}:1).",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+
+        for child in node.children:
+            visit(child, fg, bg, merged_font, explicit)
+
+    visit(root, BLACK, WHITE, {}, False)
+    return issues
+
+
+ALL_RULE_CHECKS: dict[str, RuleFunc] = {
+    "html-lang": check_html_lang,
+    "page-title": check_page_title,
+    "img-alt": check_img_alt,
+    "form-label": check_form_label,
+    "heading-order": check_heading_order,
+    "link-name": check_link_name,
+    "button-name": check_button_name,
+    "landmark-main": check_landmark_main,
+    "meta-viewport-zoom": check_meta_viewport_zoom,
+    "duplicate-id": check_duplicate_id,
+    "iframe-title": check_iframe_title,
+    "media-captions": check_media_captions,
+    "table-headers": check_table_headers,
+    "aria-valid-attr": check_aria_valid_attr,
+    "aria-required-attr": check_aria_required_attr,
+    "skip-link": check_skip_link,
+    "tabindex-positive": check_tabindex_positive,
+    "color-contrast": check_color_contrast,
+}
+
+
+def run_rules(
+    root: HtmlNode,
+    file_path: str,
+    html_text: str,
+    disabled_rules: set[str] | None = None,
+) -> list[Issue]:
+    """Run enabled WCAG rules on a parsed HTML tree and return sorted issues."""
+    lines = html_text.splitlines()
+    disabled = disabled_rules or set()
+    issues: list[Issue] = []
+    for rule_id, check in ALL_RULE_CHECKS.items():
+        if rule_id in disabled:
+            continue
         issues.extend(check(root, file_path, lines))
     issues.sort(key=lambda i: (i.line, i.column, i.rule_id))
     return issues
