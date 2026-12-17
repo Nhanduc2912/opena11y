@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Sequence
 
 from opena11y import __version__
+from opena11y.config import load_config
 from opena11y.fixer import fix_path
 from opena11y.models import Severity
 from opena11y.reporters import format_html, format_json, format_markdown, format_sarif, format_text
@@ -41,8 +42,28 @@ def build_parser() -> argparse.ArgumentParser:
     scan_cmd.add_argument(
         "--fail-on",
         choices=["critical", "serious", "moderate", "minor", "none"],
-        default="serious",
-        help="Exit non-zero if issues at or above this severity are found.",
+        default=None,
+        help="Exit non-zero if issues at or above this severity are found (default: config or serious).",
+    )
+    scan_cmd.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Path to .opena11y.json configuration file.",
+    )
+    scan_cmd.add_argument(
+        "--disable-rule",
+        action="append",
+        default=[],
+        metavar="RULE_ID",
+        help="Disable a specific rule ID (can be repeated).",
+    )
+    scan_cmd.add_argument(
+        "--ignore",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help="Ignore files matching glob pattern (can be repeated).",
     )
 
     fix_cmd = subparsers.add_parser("fix", help="Preview or apply safe accessibility auto-fixes.")
@@ -50,7 +71,8 @@ def build_parser() -> argparse.ArgumentParser:
     fix_mode = fix_cmd.add_mutually_exclusive_group()
     fix_mode.add_argument("--dry-run", action="store_true", help="Preview fixes without modifying files (default).")
     fix_mode.add_argument("--apply", action="store_true", help="Write safe fixes to disk.")
-    fix_cmd.add_argument("--lang", default="en", help="Default language tag for missing <html lang>.")
+    fix_cmd.add_argument("--lang", default=None, help="Default language tag for missing <html lang>.")
+    fix_cmd.add_argument("--config", type=Path, default=None, help="Path to .opena11y.json configuration file.")
 
     subparsers.add_parser("rules", help="List all supported WCAG accessibility rules.")
     return parser
@@ -76,8 +98,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "scan":
         try:
-            summary = scan_path(args.target)
-        except FileNotFoundError as exc:
+            cfg = load_config(args.target, config_path=args.config)
+            summary = scan_path(
+                args.target,
+                config=cfg,
+                disabled_rules=set(args.disable_rule),
+                ignore_patterns=tuple(args.ignore),
+            )
+        except (FileNotFoundError, ValueError) as exc:
             print(f"Error: {exc}")
             return 2
         if args.format == "json":
@@ -95,12 +123,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.output.write_text(rendered, encoding="utf-8")
         else:
             print(rendered)
-        return 1 if _should_fail(summary.counts_by_severity, args.fail_on) else 0
+        threshold = args.fail_on or cfg.fail_on or "serious"
+        return 1 if _should_fail(summary.counts_by_severity, threshold) else 0
 
     if args.command == "fix":
         try:
-            changes = fix_path(args.target, apply=args.apply, default_lang=args.lang)
-        except FileNotFoundError as exc:
+            cfg = load_config(args.target, config_path=args.config)
+            default_lang = args.lang or cfg.default_lang or "en"
+            changes = fix_path(args.target, apply=args.apply, default_lang=default_lang)
+        except (FileNotFoundError, ValueError) as exc:
             print(f"Error: {exc}")
             return 2
         if not changes:

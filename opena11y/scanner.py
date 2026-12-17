@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from opena11y.config import OpenA11yConfig, load_config, should_ignore
 from opena11y.models import AuditSummary, FileReport, Severity
 from opena11y.parser import parse_html
 from opena11y.rules import run_rules
@@ -19,27 +20,40 @@ def calculate_score(issues: list) -> int:
     return max(0, 100 - penalty)
 
 
-def collect_html_files(target: Path) -> list[Path]:
-    """Collect HTML files from a file path or recursively from a directory."""
+def collect_html_files(
+    target: Path,
+    ignore_patterns: tuple[str, ...] = (),
+    base_dir: Path | None = None,
+    extensions: frozenset[str] = HTML_EXTENSIONS,
+) -> list[Path]:
+    """Collect target files from a file path or recursively from a directory."""
     target = Path(target)
     if not target.exists():
         raise FileNotFoundError(f"Path not found: {target}")
+    root_dir = base_dir if base_dir is not None else (target if target.is_dir() else target.parent)
     if target.is_file():
+        if should_ignore(target, root_dir, ignore_patterns):
+            return []
         return [target]
     results: list[Path] = []
     for path in sorted(target.rglob("*")):
         if any(part in SKIP_DIRS for part in path.parts):
             continue
-        if path.is_file() and path.suffix.lower() in HTML_EXTENSIONS:
+        if path.is_file() and path.suffix.lower() in extensions:
+            if should_ignore(path, root_dir, ignore_patterns):
+                continue
             results.append(path)
     return results
 
 
-def scan_file(file_path: Path) -> FileReport:
+def scan_file(
+    file_path: Path,
+    disabled_rules: set[str] | frozenset[str] | None = None,
+) -> FileReport:
     """Audit a single HTML file."""
     text = Path(file_path).read_text(encoding="utf-8", errors="replace")
     root = parse_html(text)
-    issues = run_rules(root, str(file_path), text)
+    issues = run_rules(root, str(file_path), text, disabled_rules=set(disabled_rules or ()))
     return FileReport(
         file_path=str(file_path),
         issues=issues,
@@ -47,10 +61,25 @@ def scan_file(file_path: Path) -> FileReport:
     )
 
 
-def scan_path(target: Path) -> AuditSummary:
+def scan_path(
+    target: Path,
+    config: OpenA11yConfig | None = None,
+    disabled_rules: set[str] | None = None,
+    ignore_patterns: tuple[str, ...] = (),
+) -> AuditSummary:
     """Audit an HTML file or directory of HTML files."""
-    files = collect_html_files(target)
-    reports = [scan_file(f) for f in files]
+    target = Path(target)
+    if not target.exists():
+        raise FileNotFoundError(f"Path not found: {target}")
+    resolved_cfg = config if config is not None else load_config(target)
+    merged_disabled = set(resolved_cfg.disabled_rules)
+    if disabled_rules:
+        merged_disabled.update(disabled_rules)
+    merged_ignores = resolved_cfg.ignore_patterns + tuple(ignore_patterns)
+    base_dir = resolved_cfg.base_dir or (target if target.is_dir() else target.parent)
+
+    files = collect_html_files(target, ignore_patterns=merged_ignores, base_dir=base_dir)
+    reports = [scan_file(f, disabled_rules=merged_disabled) for f in files]
     counts = {sev.value: 0 for sev in Severity}
     total_issues = 0
     for report in reports:
