@@ -65,6 +65,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATTERN",
         help="Ignore files matching glob pattern (can be repeated).",
     )
+    scan_cmd.add_argument(
+        "--templates",
+        action="store_true",
+        help="Also scan .jsx, .tsx, and .vue template files when scanning a directory.",
+    )
 
     fix_cmd = subparsers.add_parser("fix", help="Preview or apply safe accessibility auto-fixes.")
     fix_cmd.add_argument("target", type=Path, help="HTML file or directory to fix.")
@@ -104,6 +109,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 config=cfg,
                 disabled_rules=set(args.disable_rule),
                 ignore_patterns=tuple(args.ignore),
+                include_templates=True if args.templates else None,
             )
         except (FileNotFoundError, ValueError) as exc:
             print(f"Error: {exc}")

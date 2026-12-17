@@ -1,0 +1,115 @@
+"""Tests for JSX, TSX, and Vue template accessibility scanning."""
+
+from __future__ import annotations
+
+import io
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+from opena11y.cli import main
+from opena11y.scanner import scan_file, scan_path
+
+
+class TemplateAdapterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp_dir.name)
+
+    def tearDown(self) -> None:
+        self.tmp_dir.cleanup()
+
+    def test_tsx_component_catches_issues_with_exact_lines(self) -> None:
+        tsx = self.root / "Card.tsx"
+        tsx.write_text(
+            "import React, { useState } from 'react';\n"
+            "\n"
+            "export function Card() {\n"
+            "  const [name, setName] = useState<string>('');\n"
+            "  return (\n"
+            "    <div className=\"card\">\n"
+            "      <img src=\"/pic.png\" />\n"
+            "      <button onClick={() => setName('hi')} />\n"
+            "      <p style={{ color: '#aaaaaa', backgroundColor: '#ffffff' }}>Muted</p>\n"
+            "    </div>\n"
+            "  );\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        report = scan_file(tsx)
+        rule_lines = [(i.rule_id, i.line) for i in report.issues]
+        self.assertEqual(
+            rule_lines,
+            [
+                ("img-alt", 7),
+                ("button-name", 8),
+                ("color-contrast", 9),
+            ],
+        )
+
+    def test_accessible_jsx_component_passes(self) -> None:
+        jsx = self.root / "AccessibleForm.jsx"
+        jsx.write_text(
+            "export function AccessibleForm({ title, label, imgAlt }) {\n"
+            "  return (\n"
+            "    <form className=\"form\">\n"
+            "      <img src=\"/logo.png\" alt={imgAlt} />\n"
+            "      <label htmlFor=\"email\">Email</label>\n"
+            "      <input id=\"email\" type=\"email\" />\n"
+            "      <button type=\"submit\">{label}</button>\n"
+            "      <a href=\"/docs\">{title}</a>\n"
+            "    </form>\n"
+            "  );\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        report = scan_file(jsx)
+        self.assertEqual(report.issues, [])
+        self.assertEqual(report.score, 100)
+
+    def test_vue_sfc_template_extraction_and_bindings(self) -> None:
+        vue_bad = self.root / "Widget.vue"
+        vue_bad.write_text(
+            "<script setup lang=\"ts\">\n"
+            "const msg = 'Hello';\n"
+            "</script>\n"
+            "\n"
+            "<template>\n"
+            "  <section>\n"
+            "    <img src=\"/a.png\" :alt=\"msg\" />\n"
+            "    <button>{{ msg }}</button>\n"
+            "    <iframe src=\"https://example.com\"></iframe>\n"
+            "  </section>\n"
+            "</template>\n",
+            encoding="utf-8",
+        )
+        report = scan_file(vue_bad)
+        self.assertEqual([(i.rule_id, i.line) for i in report.issues], [("iframe-title", 9)])
+
+    def test_directory_scan_with_templates_flag(self) -> None:
+        (self.root / "page.html").write_text(
+            "<html lang='en'><head><title>Home</title></head><body><main>Ok</main></body></html>",
+            encoding="utf-8",
+        )
+        (self.root / "Hero.tsx").write_text(
+            "export const Hero = () => <img src='/hero.png' />;\n",
+            encoding="utf-8",
+        )
+
+        # Without --templates, only .html is scanned
+        html_only = scan_path(self.root)
+        self.assertEqual(len(html_only.files), 1)
+
+        # With --templates, both .html and .tsx are scanned
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = main(["scan", str(self.root), "--templates", "--fail-on", "none"])
+        self.assertEqual(code, 0)
+        out = buf.getvalue()
+        self.assertIn("2 file(s) scanned", out)
+        self.assertIn("img-alt", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

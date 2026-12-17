@@ -1,0 +1,318 @@
+"""Template adapters for extracting auditable HTML trees from JSX, TSX, and Vue files."""
+
+from __future__ import annotations
+
+import re
+
+
+TEMPLATE_EXTENSIONS = frozenset({".jsx", ".tsx", ".vue"})
+
+COMPONENT_ONLY_SKIP_RULES = frozenset({
+    "html-lang",
+    "page-title",
+    "landmark-main",
+    "skip-link",
+})
+
+_JSX_ATTR_MAP = {
+    "classname": "class",
+    "htmlfor": "for",
+    "tabindex": "tabindex",
+    "readonly": "readonly",
+    "arialabel": "aria-label",
+}
+
+_VUE_TEMPLATE_OPEN_RE = re.compile(r"<template(?:\s[^>]*)?>", re.IGNORECASE)
+_VUE_TEMPLATE_CLOSE_RE = re.compile(r"</template\s*>", re.IGNORECASE)
+_VUE_BIND_ATTR_RE = re.compile(
+    r"(?<!\S)(?:v-bind:|:)([a-zA-Z0-9_-]+)\s*=\s*(['\"])(.*?)\2",
+    re.DOTALL,
+)
+_VUE_INTERPOLATION_RE = re.compile(r"\{\{.*?\}\}", re.DOTALL)
+
+_HTML_TAG_NAMES = frozenset({
+    "a", "abbr", "address", "area", "article", "aside", "audio",
+    "b", "base", "bdi", "bdo", "blockquote", "body", "br", "button",
+    "canvas", "caption", "cite", "code", "col", "colgroup",
+    "data", "datalist", "dd", "del", "details", "dfn", "dialog", "div", "dl", "dt",
+    "em", "embed",
+    "fieldset", "figcaption", "figure", "footer", "form",
+    "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html",
+    "i", "iframe", "img", "input", "ins",
+    "kbd",
+    "label", "legend", "li", "link",
+    "main", "map", "mark", "menu", "meta", "meter",
+    "nav", "noscript",
+    "object", "ol", "optgroup", "option", "output",
+    "p", "param", "picture", "pre", "progress",
+    "q",
+    "rp", "rt", "ruby",
+    "s", "samp", "script", "search", "section", "select", "slot", "small", "source",
+    "span", "strong", "style", "sub", "summary", "sup", "svg",
+    "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "time",
+    "title", "tr", "track",
+    "u", "ul",
+    "var", "video",
+    "wbr",
+})
+
+
+def _preserve_newlines(text: str) -> str:
+    return "\n" * text.count("\n")
+
+
+def _extract_vue_template(source: str) -> str:
+    """Extract <template>...</template> content while preserving line numbers."""
+    open_match = _VUE_TEMPLATE_OPEN_RE.search(source)
+    if not open_match:
+        return ""
+    close_matches = list(_VUE_TEMPLATE_CLOSE_RE.finditer(source, open_match.end()))
+    if not close_matches:
+        return ""
+    close_match = close_matches[-1]
+    prefix_newlines = _preserve_newlines(source[: open_match.end()])
+    inner = source[open_match.end() : close_match.start()]
+
+    def _replace_bind(match: re.Match[str]) -> str:
+        attr_name = match.group(1).lower()
+        val = match.group(3).strip()
+        if attr_name in {"alt", "title", "aria-label", "aria-labelledby", "aria-describedby", "for", "href", "src"}:
+            # Preserve string literal if quoted inside binding, otherwise mark dynamic
+            if (val.startswith("'") and val.endswith("'")) or (val.startswith('"') and val.endswith('"')):
+                literal = val[1:-1].replace('"', "&quot;")
+                return f'{attr_name}="{literal}"'
+            return f'{attr_name}="dynamic"'
+        if attr_name == "tabindex" and val.lstrip("-").isdigit():
+            return f'tabindex="{val}"'
+        return _preserve_newlines(match.group(0))
+
+    normalized = _VUE_BIND_ATTR_RE.sub(_replace_bind, inner)
+    normalized = _VUE_INTERPOLATION_RE.sub(
+        lambda m: "dynamic" + _preserve_newlines(m.group(0)),
+        normalized,
+    )
+    return prefix_newlines + normalized
+
+
+def _read_braced_expr(src: str, start_brace: int) -> tuple[str, int]:
+    """Read balanced {...} JSX expression starting at index of '{'."""
+    depth = 0
+    i = start_brace
+    n = len(src)
+    in_quote: str | None = None
+    while i < n:
+        ch = src[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ('"', "'", "`"):
+            in_quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return src[start_brace + 1 : i], i + 1
+        i += 1
+    return src[start_brace + 1 :], n
+
+
+def _normalize_jsx_attrs(raw_attrs: str) -> str:
+    """Normalize JSX attribute syntax (className, htmlFor, ={expr}) into HTML attributes."""
+    out: list[str] = []
+    i = 0
+    n = len(raw_attrs)
+    while i < n:
+        ch = raw_attrs[i]
+        if ch.isspace():
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "{":
+            expr, next_i = _read_braced_expr(raw_attrs, i)
+            out.append(_preserve_newlines(expr))
+            i = next_i
+            continue
+
+        # Parse attribute name
+        name_start = i
+        while i < n and (raw_attrs[i].isalnum() or raw_attrs[i] in "-_:"):
+            i += 1
+        attr_name = raw_attrs[name_start:i]
+        if not attr_name:
+            out.append(raw_attrs[i])
+            i += 1
+            continue
+
+        mapped_name = _JSX_ATTR_MAP.get(attr_name.lower(), attr_name)
+        while i < n and raw_attrs[i].isspace():
+            i += 1
+        if i >= n or raw_attrs[i] != "=":
+            out.append(mapped_name)
+            continue
+
+        i += 1  # skip '='
+        while i < n and raw_attrs[i].isspace():
+            i += 1
+        if i >= n:
+            out.append(mapped_name)
+            break
+
+        if raw_attrs[i] in ('"', "'"):
+            quote = raw_attrs[i]
+            val_start = i + 1
+            i += 1
+            while i < n and raw_attrs[i] != quote:
+                if raw_attrs[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                i += 1
+            val = raw_attrs[val_start:i]
+            if i < n:
+                i += 1
+            out.append(f'{mapped_name}="{val}"')
+        elif raw_attrs[i] == "{":
+            expr, next_i = _read_braced_expr(raw_attrs, i)
+            expr_strip = expr.strip()
+            newlines = _preserve_newlines(expr)
+            if (expr_strip.startswith('"') and expr_strip.endswith('"')) or (
+                expr_strip.startswith("'") and expr_strip.endswith("'")
+            ):
+                literal = expr_strip[1:-1].replace('"', "&quot;")
+                out.append(f'{mapped_name}="{literal}"{newlines}')
+            elif mapped_name.lower() == "tabindex" and expr_strip.lstrip("-").isdigit():
+                out.append(f'tabindex="{expr_strip}"{newlines}')
+            elif mapped_name.lower() == "style" and expr_strip.startswith("{") and expr_strip.endswith("}"):
+                # Extract simple color / backgroundColor literals from JSX style={{ ... }}
+                css_parts: list[str] = []
+                color_m = re.search(r"\bcolor\s*:\s*['\"]([^'\"]+)['\"]", expr_strip)
+                bg_m = re.search(r"\bbackgroundColor\s*:\s*['\"]([^'\"]+)['\"]", expr_strip)
+                if color_m:
+                    css_parts.append(f"color: {color_m.group(1)}")
+                if bg_m:
+                    css_parts.append(f"background-color: {bg_m.group(1)}")
+                if css_parts:
+                    out.append(f'style="{"; ".join(css_parts)}"{newlines}')
+                else:
+                    out.append(newlines)
+            elif mapped_name.lower().startswith("aria-") and expr_strip in ("true", "false"):
+                out.append(f'{mapped_name}="{expr_strip}"{newlines}')
+            else:
+                out.append(f'{mapped_name}="dynamic"{newlines}')
+            i = next_i
+        else:
+            val_start = i
+            while i < n and not raw_attrs[i].isspace():
+                i += 1
+            out.append(f"{mapped_name}={raw_attrs[val_start:i]}")
+
+    return "".join(out)
+
+
+def _extract_jsx_html(source: str) -> str:
+    """Extract normalized HTML-like elements from JSX/TSX preserving line numbers."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    tag_depth = 0
+
+    while i < n:
+        ch = source[i]
+        if ch == "<":
+            # Closing tag </tag>
+            close_m = re.match(r"</([a-zA-Z][a-zA-Z0-9-]*)\s*>", source[i:])
+            if close_m:
+                tag_name = close_m.group(1)
+                if tag_name.lower() in _HTML_TAG_NAMES:
+                    out.append(f"</{tag_name.lower()}>")
+                    tag_depth = max(0, tag_depth - 1)
+                else:
+                    out.append(_preserve_newlines(close_m.group(0)))
+                i += len(close_m.group(0))
+                continue
+
+            # Opening tag <tag ...> or <tag ... />
+            open_m = re.match(r"<([a-z][a-z0-9-]*)(?=[\s/>])", source[i:])
+            if open_m and open_m.group(1) in _HTML_TAG_NAMES:
+                tag_name = open_m.group(1)
+                j = i + len(open_m.group(0))
+                in_quote: str | None = None
+                brace_depth = 0
+                while j < n:
+                    c = source[j]
+                    if in_quote is not None:
+                        if c == "\\" and j + 1 < n:
+                            j += 2
+                            continue
+                        if c == in_quote:
+                            in_quote = None
+                        j += 1
+                        continue
+                    if c in ('"', "'"):
+                        in_quote = c
+                    elif c == "{":
+                        brace_depth += 1
+                    elif c == "}":
+                        brace_depth = max(0, brace_depth - 1)
+                    elif c == ">" and brace_depth == 0:
+                        break
+                    j += 1
+
+                if j < n and source[j] == ">":
+                    raw_inner = source[i + len(open_m.group(0)) : j]
+                    self_closing = raw_inner.rstrip().endswith("/")
+                    if self_closing:
+                        raw_inner = raw_inner.rstrip()[:-1]
+                    norm_attrs = _normalize_jsx_attrs(raw_inner)
+                    suffix = "/>" if self_closing else ">"
+                    out.append(f"<{tag_name}{norm_attrs}{suffix}")
+                    if not self_closing:
+                        tag_depth += 1
+                    i = j + 1
+                    continue
+
+        if tag_depth > 0:
+            if ch == "{":
+                expr, next_i = _read_braced_expr(source, i)
+                stripped = expr.strip()
+                newlines = _preserve_newlines(expr)
+                if stripped.startswith("/*") and stripped.endswith("*/"):
+                    out.append(newlines)
+                elif "<" in stripped:
+                    # Nested JSX expression (e.g. conditional render): keep inner JSX tags
+                    out.append(_extract_jsx_html(expr))
+                elif stripped:
+                    out.append(f"dynamic{newlines}")
+                else:
+                    out.append(newlines)
+                i = next_i
+                continue
+            out.append(ch)
+            i += 1
+            continue
+
+        # Outside JSX tag tree: preserve only newlines to keep exact line numbers
+        if ch == "\n":
+            out.append("\n")
+        i += 1
+
+    return "".join(out)
+
+
+def extract_template_html(source: str, extension: str) -> tuple[str, bool]:
+    """Convert .jsx/.tsx/.vue source into HTML text + component_only flag."""
+    ext = extension.lower()
+    if ext == ".vue":
+        html_text = _extract_vue_template(source)
+    elif ext in {".jsx", ".tsx"}:
+        html_text = _extract_jsx_html(source)
+    else:
+        return source, False
+
+    has_root_html = "<html" in html_text.lower()
+    return html_text, not has_root_html
