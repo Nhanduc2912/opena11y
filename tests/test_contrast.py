@@ -1,0 +1,79 @@
+"""Unit tests for WCAG color parsing and contrast ratio calculations."""
+
+from __future__ import annotations
+
+import unittest
+
+from opena11y.contrast import (
+    BLACK,
+    WHITE,
+    RGBA,
+    composite_over,
+    contrast_ratio,
+    is_large_text,
+    meets_wcag_aa,
+    meets_wcag_aaa,
+    parse_color,
+    parse_declarations,
+    parse_stylesheet_rules,
+    relative_luminance,
+)
+
+
+class ContrastTests(unittest.TestCase):
+    def test_parse_hex_variants(self) -> None:
+        self.assertEqual(parse_color("#000"), BLACK)
+        self.assertEqual(parse_color("#ffffff"), WHITE)
+        self.assertEqual(parse_color("#ff0000"), RGBA(255, 0, 0, 1.0))
+        self.assertEqual(parse_color("#f008"), RGBA(255, 0, 0, 0x88 / 255.0))
+        self.assertIsNone(parse_color("#12345"))
+
+    def test_parse_rgb_and_hsl(self) -> None:
+        self.assertEqual(parse_color("rgb(255, 0, 128)"), RGBA(255, 0, 128, 1.0))
+        self.assertEqual(parse_color("rgba(0, 0, 0, 0.5)"), RGBA(0, 0, 0, 0.5))
+        self.assertEqual(parse_color("rgb(100% 0% 0% / 50%)"), RGBA(255, 0, 0, 0.5))
+        self.assertEqual(parse_color("hsl(0, 100%, 50%)"), RGBA(255, 0, 0, 1.0))
+        self.assertEqual(parse_color("hsla(120deg 100% 25% / 0.8)"), RGBA(0, 128, 0, 0.8))
+
+    def test_parse_named_colors_and_important(self) -> None:
+        self.assertEqual(parse_color("navy !important"), RGBA(0, 0, 128, 1.0))
+        self.assertEqual(parse_color("RebeccaPurple"), RGBA(102, 51, 153, 1.0))
+        self.assertIsNone(parse_color("not-a-color"))
+
+    def test_luminance_and_contrast_ratios(self) -> None:
+        self.assertAlmostEqual(relative_luminance(BLACK), 0.0, places=5)
+        self.assertAlmostEqual(relative_luminance(WHITE), 1.0, places=5)
+        self.assertAlmostEqual(contrast_ratio(BLACK, WHITE), 21.0, places=2)
+        self.assertAlmostEqual(contrast_ratio(WHITE, WHITE), 1.0, places=2)
+
+        # #767676 on white is the classic ~4.54:1 WCAG AA boundary gray
+        gray_aa = parse_color("#767676")
+        assert gray_aa is not None
+        ratio = contrast_ratio(gray_aa, WHITE)
+        self.assertTrue(meets_wcag_aa(ratio, large_text=False))
+        self.assertFalse(meets_wcag_aaa(ratio, large_text=False))
+        self.assertTrue(meets_wcag_aaa(ratio, large_text=True))
+
+    def test_alpha_compositing(self) -> None:
+        semi_black = RGBA(0, 0, 0, 0.5)
+        blended = composite_over(semi_black, WHITE)
+        self.assertEqual(blended, RGBA(128, 128, 128, 1.0))
+        ratio = contrast_ratio(semi_black, WHITE)
+        self.assertGreater(ratio, 3.5)
+        self.assertLess(ratio, 4.5)
+
+    def test_css_parsing_and_large_text(self) -> None:
+        decls = parse_declarations("color: #333; background-color: #fff; font-size: 24px;")
+        self.assertEqual(decls["color"], "#333")
+        self.assertTrue(is_large_text("p", decls))
+        self.assertFalse(is_large_text("p", {"font-size": "14px"}))
+        self.assertTrue(is_large_text("p", {"font-size": "19px", "font-weight": "bold"}))
+
+        sheet = parse_stylesheet_rules("body { color: #111; } .muted, span.dim { color: #999; }")
+        self.assertIn("body", sheet)
+        self.assertIn(".muted", sheet)
+        self.assertEqual(sheet["span.dim"]["color"], "#999")
+
+
+if __name__ == "__main__":
+    unittest.main()
