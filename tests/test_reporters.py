@@ -1,0 +1,104 @@
+"""Unit and integration tests for OpenA11y SARIF and HTML reporters."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from opena11y.cli import main
+from opena11y.models import AuditSummary, FileReport, Issue, Severity
+from opena11y.parser import parse_html
+from opena11y.reporters import format_html, format_sarif
+from opena11y.rules import RULES_REGISTRY, run_rules
+
+
+class ReporterTests(unittest.TestCase):
+    def _sample_summary(self) -> AuditSummary:
+        issues = [
+            Issue(
+                rule_id="img-alt",
+                severity=Severity.CRITICAL,
+                wcag="1.1.1 (Level A)",
+                message="<img> element is missing an alt attribute.",
+                suggestion="Add alt text.",
+                file_path="examples\\bad_page.html",
+                line=10,
+                column=3,
+                snippet='<img src="banner.png">',
+            ),
+            Issue(
+                rule_id="heading-order",
+                severity=Severity.MODERATE,
+                wcag="1.3.1 (Level A)",
+                message="Heading <h3> skips level(s) after <h1>.",
+                suggestion="Use sequential headings.",
+                file_path="examples\\bad_page.html",
+                line=9,
+                column=3,
+                snippet="<h3>Events</h3>",
+            ),
+        ]
+        return AuditSummary(
+            files=[
+                FileReport(file_path="examples\\bad_page.html", issues=issues, score=80),
+                FileReport(file_path="examples/good_page.html", issues=[], score=100),
+            ],
+            total_issues=2,
+            average_score=90,
+            counts_by_severity={"critical": 1, "serious": 0, "moderate": 1, "minor": 0},
+        )
+
+    def test_sarif_v210_structure_and_uris(self) -> None:
+        sarif_raw = format_sarif(self._sample_summary())
+        sarif = json.loads(sarif_raw)
+
+        self.assertEqual(sarif["version"], "2.1.0")
+        self.assertIn("sarif-schema-2.1.0.json", sarif["$schema"])
+        run = sarif["runs"][0]
+        driver = run["tool"]["driver"]
+        self.assertEqual(driver["name"], "OpenA11y")
+        self.assertEqual(len(driver["rules"]), len(RULES_REGISTRY))
+
+        results = run["results"]
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0]["ruleId"], "img-alt")
+        self.assertEqual(results[0]["level"], "error")
+        self.assertEqual(results[1]["level"], "warning")
+
+        uri = results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+        self.assertEqual(uri, "examples/bad_page.html")
+        self.assertIn("primaryLocationLineHash", results[0]["partialFingerprints"])
+
+    def test_html_report_is_self_accessible_and_escaped(self) -> None:
+        html_report = format_html(self._sample_summary())
+        self.assertIn("<!DOCTYPE html>", html_report)
+        self.assertIn("OpenA11y Accessibility Report", html_report)
+        # Ensure HTML snippets are escaped, not raw tags
+        self.assertIn("&lt;img src=&quot;banner.png&quot;&gt;", html_report)
+
+        # Self-audit: the generated HTML report itself must score 0 accessibility issues!
+        issues = run_rules(parse_html(html_report), "report.html", html_report)
+        self.assertEqual(issues, [])
+
+    def test_cli_output_file_for_sarif_and_html(self) -> None:
+        examples = Path(__file__).resolve().parent.parent / "examples"
+        with tempfile.TemporaryDirectory() as tmp:
+            sarif_out = Path(tmp) / "reports" / "audit.sarif"
+            html_out = Path(tmp) / "reports" / "audit.html"
+
+            code1 = main(["scan", str(examples), "--format", "sarif", "--fail-on", "none", "-o", str(sarif_out)])
+            self.assertEqual(code1, 0)
+            self.assertTrue(sarif_out.exists())
+            parsed_sarif = json.loads(sarif_out.read_text(encoding="utf-8"))
+            self.assertEqual(parsed_sarif["version"], "2.1.0")
+
+            code2 = main(["scan", str(examples), "--format", "html", "--fail-on", "none", "--output", str(html_out)])
+            self.assertEqual(code2, 0)
+            self.assertTrue(html_out.exists())
+            self.assertIn("<title>OpenA11y Accessibility Report</title>", html_out.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

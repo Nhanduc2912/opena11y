@@ -9,7 +9,7 @@ from typing import Sequence
 from opena11y import __version__
 from opena11y.fixer import fix_path
 from opena11y.models import Severity
-from opena11y.reporters import format_json, format_markdown, format_text
+from opena11y.reporters import format_html, format_json, format_markdown, format_sarif, format_text
 from opena11y.rules import RULES_REGISTRY
 from opena11y.scanner import scan_path
 
@@ -27,9 +27,16 @@ def build_parser() -> argparse.ArgumentParser:
     scan_cmd.add_argument("target", type=Path, help="HTML file or directory to scan.")
     scan_cmd.add_argument(
         "--format",
-        choices=["text", "json", "md"],
+        choices=["text", "json", "md", "sarif", "html"],
         default="text",
         help="Output report format.",
+    )
+    scan_cmd.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional file path to write the report to instead of stdout.",
     )
     scan_cmd.add_argument(
         "--fail-on",
@@ -74,11 +81,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Error: {exc}")
             return 2
         if args.format == "json":
-            print(format_json(summary))
+            rendered = format_json(summary)
         elif args.format == "md":
-            print(format_markdown(summary))
+            rendered = format_markdown(summary)
+        elif args.format == "sarif":
+            rendered = format_sarif(summary)
+        elif args.format == "html":
+            rendered = format_html(summary)
         else:
-            print(format_text(summary))
+            rendered = format_text(summary)
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(rendered, encoding="utf-8")
+        else:
+            print(rendered)
         return 1 if _should_fail(summary.counts_by_severity, args.fail_on) else 0
 
     if args.command == "fix":

@@ -2,9 +2,32 @@
 
 from __future__ import annotations
 
+import hashlib
+import html
 import json
+from pathlib import PurePosixPath
 
-from opena11y.models import AuditSummary
+from opena11y import __version__
+from opena11y.models import AuditSummary, Severity
+from opena11y.rules import RULES_REGISTRY
+
+
+_SARIF_SCHEMA = (
+    "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/"
+    "sarif-2.1/schema/sarif-schema-2.1.0.json"
+)
+
+
+def _sarif_level(severity: Severity) -> str:
+    if severity in (Severity.CRITICAL, Severity.SERIOUS):
+        return "error"
+    if severity == Severity.MODERATE:
+        return "warning"
+    return "note"
+
+
+def _normalize_uri(file_path: str) -> str:
+    return PurePosixPath(file_path.replace("\\", "/")).as_posix()
 
 
 def format_text(summary: AuditSummary) -> str:
@@ -84,3 +107,193 @@ def format_markdown(summary: AuditSummary) -> str:
             )
         lines.append("")
     return "\n".join(lines)
+
+
+def format_sarif(summary: AuditSummary) -> str:
+    """Format an AuditSummary as SARIF v2.1.0 JSON for GitHub Code Scanning."""
+    rule_list = list(RULES_REGISTRY.values())
+    rule_index_map = {rule.rule_id: idx for idx, rule in enumerate(rule_list)}
+
+    sarif_rules = [
+        {
+            "id": rule.rule_id,
+            "name": rule.rule_id,
+            "shortDescription": {"text": rule.title},
+            "fullDescription": {"text": rule.description},
+            "help": {"text": f"WCAG {rule.wcag}: {rule.suggestion}"},
+            "defaultConfiguration": {"level": _sarif_level(rule.severity)},
+            "properties": {
+                "tags": ["accessibility", "wcag", f"wcag-{rule.wcag.split()[0]}"],
+                "severity": rule.severity.value,
+            },
+        }
+        for rule in rule_list
+    ]
+
+    results: list[dict[str, object]] = []
+    for report in summary.files:
+        uri = _normalize_uri(report.file_path)
+        for issue in report.issues:
+            fingerprint_src = f"{uri}:{issue.rule_id}:{issue.line}:{issue.column}".encode("utf-8")
+            fingerprint = hashlib.sha256(fingerprint_src).hexdigest()[:16]
+            region: dict[str, object] = {
+                "startLine": max(1, issue.line),
+                "startColumn": max(1, issue.column),
+            }
+            if issue.snippet:
+                region["snippet"] = {"text": issue.snippet}
+            result_entry: dict[str, object] = {
+                "ruleId": issue.rule_id,
+                "level": _sarif_level(issue.severity),
+                "message": {"text": f"{issue.message} Fix: {issue.suggestion}"},
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": uri, "uriBaseId": "%SRCROOT%"},
+                            "region": region,
+                        }
+                    }
+                ],
+                "partialFingerprints": {"primaryLocationLineHash": fingerprint},
+            }
+            if issue.rule_id in rule_index_map:
+                result_entry["ruleIndex"] = rule_index_map[issue.rule_id]
+            results.append(result_entry)
+
+    payload = {
+        "$schema": _SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "OpenA11y",
+                        "version": __version__,
+                        "rules": sarif_rules,
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+    return json.dumps(payload, indent=2)
+
+
+def _score_badge_class(score: int) -> str:
+    if score >= 90:
+        return "badge-pass"
+    if score >= 60:
+        return "badge-warn"
+    return "badge-fail"
+
+
+def format_html(summary: AuditSummary) -> str:
+    """Format an AuditSummary as a self-contained, accessible HTML report."""
+    sections: list[str] = []
+    for report in summary.files:
+        esc_path = html.escape(report.file_path)
+        badge_cls = _score_badge_class(report.score)
+        if not report.issues:
+            body_html = '<p class="ok-msg">No accessibility issues found.</p>'
+        else:
+            rows: list[str] = []
+            for issue in report.issues:
+                sev = html.escape(issue.severity.value)
+                snippet_html = (
+                    f'<pre><code>{html.escape(issue.snippet)}</code></pre>'
+                    if issue.snippet
+                    else ""
+                )
+                rows.append(
+                    "<tr>"
+                    f"<td>{issue.line}:{issue.column}</td>"
+                    f'<td><span class="sev sev-{sev}">{sev.upper()}</span></td>'
+                    f"<td><code>{html.escape(issue.rule_id)}</code></td>"
+                    f"<td>{html.escape(issue.wcag)}</td>"
+                    f"<td>{html.escape(issue.message)}{snippet_html}"
+                    f'<div class="fix"><strong>Fix:</strong> {html.escape(issue.suggestion)}</div></td>'
+                    "</tr>"
+                )
+            body_html = (
+                "<table>"
+                "<caption>Accessibility issues detected in "
+                f"{esc_path}</caption>"
+                "<thead><tr>"
+                '<th scope="col">Location</th>'
+                '<th scope="col">Severity</th>'
+                '<th scope="col">Rule</th>'
+                '<th scope="col">WCAG</th>'
+                '<th scope="col">Details &amp; Fix</th>'
+                "</tr></thead>"
+                f"<tbody>{''.join(rows)}</tbody>"
+                "</table>"
+            )
+        sections.append(
+            '<section class="file-card">'
+            f'<h2><span>{esc_path}</span> <span class="badge {badge_cls}">{report.score}/100</span></h2>'
+            f"{body_html}"
+            "</section>"
+        )
+
+    sev_cards = "".join(
+        f'<div class="stat"><span class="stat-label">{html.escape(sev.title())}</span>'
+        f'<span class="stat-value">{summary.counts_by_severity.get(sev, 0)}</span></div>'
+        for sev in ("critical", "serious", "moderate", "minor")
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenA11y Accessibility Report</title>
+  <style>
+    :root {{ color-scheme: light; }}
+    body {{ font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; background: #f8fafc; color: #0f172a; line-height: 1.5; }}
+    .container {{ max-width: 1080px; margin: 0 auto; padding: 2rem 1.25rem; }}
+    header {{ margin-bottom: 1.5rem; }}
+    h1 {{ margin: 0 0 0.25rem; font-size: 1.85rem; }}
+    .subtitle {{ color: #334155; margin: 0; }}
+    .stats {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.75rem; margin: 1.5rem 0; }}
+    .stat {{ background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 0.85rem 1rem; }}
+    .stat-label {{ display: block; font-size: 0.8rem; color: #475569; text-transform: uppercase; letter-spacing: 0.04em; }}
+    .stat-value {{ font-size: 1.5rem; font-weight: 700; color: #0f172a; }}
+    .file-card {{ background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem; }}
+    .file-card h2 {{ margin: 0 0 1rem; font-size: 1.15rem; display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; }}
+    .badge {{ padding: 0.2rem 0.65rem; border-radius: 999px; font-size: 0.875rem; font-weight: 700; }}
+    .badge-pass {{ background: #dcfce7; color: #14532d; }}
+    .badge-warn {{ background: #fef3c7; color: #78350f; }}
+    .badge-fail {{ background: #fee2e2; color: #7f1d1d; }}
+    .ok-msg {{ color: #14532d; font-weight: 600; margin: 0; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 0.92rem; }}
+    caption {{ text-align: left; font-weight: 600; color: #334155; margin-bottom: 0.5rem; }}
+    th, td {{ text-align: left; padding: 0.65rem 0.6rem; border-bottom: 1px solid #e2e8f0; vertical-align: top; }}
+    th {{ background: #f1f5f9; color: #0f172a; font-weight: 700; }}
+    .sev {{ display: inline-block; padding: 0.15rem 0.45rem; border-radius: 4px; font-size: 0.75rem; font-weight: 700; }}
+    .sev-critical {{ background: #fee2e2; color: #7f1d1d; }}
+    .sev-serious {{ background: #ffedd5; color: #7c2d12; }}
+    .sev-moderate {{ background: #fef3c7; color: #78350f; }}
+    .sev-minor {{ background: #e0f2fe; color: #0c4a6e; }}
+    pre {{ background: #f1f5f9; color: #0f172a; padding: 0.45rem 0.6rem; border-radius: 4px; overflow-x: auto; margin: 0.45rem 0; font-size: 0.82rem; }}
+    .fix {{ color: #1e293b; margin-top: 0.3rem; font-size: 0.88rem; }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>OpenA11y Accessibility Report</h1>
+      <p class="subtitle">Generated by OpenA11y v{html.escape(__version__)}</p>
+    </header>
+    <main>
+      <section aria-label="Audit summary" class="stats">
+        <div class="stat"><span class="stat-label">Files Scanned</span><span class="stat-value">{len(summary.files)}</span></div>
+        <div class="stat"><span class="stat-label">Average Score</span><span class="stat-value">{summary.average_score}/100</span></div>
+        <div class="stat"><span class="stat-label">Total Issues</span><span class="stat-value">{summary.total_issues}</span></div>
+        {sev_cards}
+      </section>
+      {''.join(sections)}
+    </main>
+  </div>
+</body>
+</html>
+"""
