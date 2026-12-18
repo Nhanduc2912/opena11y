@@ -15,7 +15,9 @@ from opena11y.contrast import (
     load_stylesheet_file,
     meets_wcag_aa,
     parse_color,
+    parse_css_length_px,
     parse_declarations,
+    parse_padding_px,
     parse_stylesheet_rules,
 )
 from opena11y.models import Issue, RuleInfo, Severity
@@ -221,6 +223,22 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         severity=Severity.SERIOUS,
         description="Low contrast between text and background makes content difficult or impossible to read.",
         suggestion="Adjust foreground/background colors to reach at least 4.5:1 (or 3.0:1 for large text).",
+    ),
+    "target-size": RuleInfo(
+        rule_id="target-size",
+        title="Interactive targets should be at least 24x24 CSS pixels",
+        wcag="2.5.8 (Level AA)",
+        severity=Severity.MODERATE,
+        description="Small buttons, links, and controls under 24x24px are difficult to tap or click for users with motor impairments.",
+        suggestion="Increase width/height or padding to at least 24px x 24px.",
+    ),
+    "focus-appearance": RuleInfo(
+        rule_id="focus-appearance",
+        title="Interactive elements must maintain a visible focus indicator",
+        wcag="2.4.7 / 2.4.13 (Level AA)",
+        severity=Severity.SERIOUS,
+        description="Removing focus outlines without a visible replacement prevents keyboard users from seeing where focus is.",
+        suggestion="Keep the focus outline or provide a high-contrast (>= 3:1) replacement on :focus-visible.",
     ),
 }
 
@@ -717,6 +735,247 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
     return issues
 
 
+_INTERACTIVE_ROLES = frozenset({
+    "button", "link", "checkbox", "radio", "switch", "tab", "menuitem",
+})
+
+
+def _is_interactive_target(node: HtmlNode) -> bool:
+    if node.tag == "button":
+        return True
+    if node.tag == "a" and node.has_attr("href"):
+        return True
+    if node.tag == "input":
+        input_type = (node.attr("type") or "text").strip().lower()
+        return input_type != "hidden"
+    if node.tag in {"select", "textarea", "summary"}:
+        return True
+    raw_role = (node.attr("role") or "").strip().lower()
+    if raw_role and raw_role.split()[0] in _INTERACTIVE_ROLES:
+        return True
+    return False
+
+
+def _is_visually_hidden_style(node: HtmlNode, decls: dict[str, str], eff_w: float | None, eff_h: float | None) -> bool:
+    cls_tokens = set((node.attr("class") or "").lower().split())
+    if cls_tokens & {"sr-only", "visually-hidden", "screen-reader-text"}:
+        return True
+    if eff_w is not None and eff_h is not None and eff_w <= 1.0 and eff_h <= 1.0:
+        overflow = (decls.get("overflow") or "").strip().lower()
+        if overflow == "hidden" or "clip" in decls or "clip-path" in decls:
+            return True
+    return False
+
+
+def check_target_size(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    sheet_rules = _collect_stylesheet_rules(root, file_path)
+    issues: list[Issue] = []
+
+    for node in root.walk():
+        if _is_hidden_node(node) or not _is_interactive_target(node):
+            continue
+        decls = _node_css_declarations(node, sheet_rules)
+        raw_w = parse_css_length_px(decls["width"]) if "width" in decls else None
+        raw_h = parse_css_length_px(decls["height"]) if "height" in decls else None
+        if raw_w is None and raw_h is None:
+            continue
+
+        min_w = parse_css_length_px(decls["min-width"]) if "min-width" in decls else None
+        min_h = parse_css_length_px(decls["min-height"]) if "min-height" in decls else None
+        pad_t, pad_r, pad_b, pad_l = parse_padding_px(decls)
+        box_sizing = (decls.get("box-sizing") or "").lower().replace("!important", "").strip()
+        is_border_box = box_sizing == "border-box"
+
+        eff_w = (raw_w if is_border_box else raw_w + pad_l + pad_r) if raw_w is not None else None
+        if eff_w is not None and min_w is not None:
+            eff_min_w = min_w if is_border_box else min_w + pad_l + pad_r
+            eff_w = max(eff_w, eff_min_w)
+
+        eff_h = (raw_h if is_border_box else raw_h + pad_t + pad_b) if raw_h is not None else None
+        if eff_h is not None and min_h is not None:
+            eff_min_h = min_h if is_border_box else min_h + pad_t + pad_b
+            eff_h = max(eff_h, eff_min_h)
+
+        if _is_visually_hidden_style(node, decls, eff_w, eff_h):
+            continue
+
+        too_narrow = eff_w is not None and eff_w < 24.0
+        too_short = eff_h is not None and eff_h < 24.0
+        if too_narrow or too_short:
+            w_desc = f"{eff_w:.0f}px" if eff_w is not None else "auto"
+            h_desc = f"{eff_h:.0f}px" if eff_h is not None else "auto"
+            issues.append(_make_issue(
+                "target-size",
+                f"Interactive <{node.tag}> target size ({w_desc} x {h_desc}) is smaller than the WCAG 2.2 minimum of 24px x 24px.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def _clean_css_val(val: str) -> str:
+    return val.lower().replace("!important", "").strip()
+
+
+def _suppresses_outline(decls: dict[str, str]) -> bool:
+    if "outline" in decls:
+        val = _clean_css_val(decls["outline"])
+        first_tok = val.split()[0] if val.split() else ""
+        if first_tok in {"none", "0", "0px"}:
+            return True
+    if "outline-style" in decls and _clean_css_val(decls["outline-style"]) == "none":
+        return True
+    if "outline-width" in decls:
+        width_px = parse_css_length_px(decls["outline-width"])
+        if width_px is not None and width_px == 0.0:
+            return True
+    return False
+
+
+def _has_focus_replacement(decls: dict[str, str]) -> bool:
+    if "box-shadow" in decls and _clean_css_val(decls["box-shadow"]) not in {"", "none", "0"}:
+        return True
+    for prop in ("border", "border-color", "border-width"):
+        if prop in decls and _clean_css_val(decls[prop]) not in {"", "none", "0", "0px"}:
+            return True
+    for prop in ("background", "background-color"):
+        if prop in decls and _clean_css_val(decls[prop]) not in {"", "none", "transparent"}:
+            return True
+    if "text-decoration" in decls and _clean_css_val(decls["text-decoration"]) not in {"", "none"}:
+        return True
+    return False
+
+
+def _extract_outline_color(decls: dict[str, str]) -> RGBA | None:
+    if "outline-color" in decls:
+        parsed = parse_color(decls["outline-color"])
+        if parsed is not None:
+            return parsed
+    if "outline" in decls:
+        cleaned = _clean_css_val(decls["outline"])
+        for tok in cleaned.split():
+            parsed = parse_color(tok)
+            if parsed is not None and parsed.a > 0.0:
+                return parsed
+    return None
+
+
+def _is_focus_selector(sel: str) -> bool:
+    if ":not(:focus-visible)" in sel:
+        return False
+    return ":focus" in sel or ":focus-visible" in sel
+
+
+def _selector_base_bg(sel: str, merged_rules: dict[str, dict[str, str]]) -> RGBA:
+    base = sel.split(":", 1)[0].strip()
+    for candidate in (base, "body", ":root"):
+        decls = merged_rules.get(candidate)
+        if not decls:
+            continue
+        for prop in ("background-color", "background"):
+            if prop in decls:
+                parsed = parse_color(decls[prop])
+                if parsed is not None and parsed.a > 0.0:
+                    return composite_over(parsed, WHITE) if parsed.a < 1.0 else parsed
+    return WHITE
+
+
+def check_focus_appearance(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    sources = _collect_stylesheet_sources(root, file_path)
+    merged_rules: dict[str, dict[str, str]] = {}
+    for _, rules_map in sources:
+        for sel, decls in rules_map.items():
+            merged_rules.setdefault(sel, {}).update(decls)
+
+    focus_visible_restores = {
+        sel: decls
+        for sel, decls in merged_rules.items()
+        if ":focus-visible" in sel and (not _suppresses_outline(decls) or _has_focus_replacement(decls))
+    }
+
+    issues: list[Issue] = []
+
+    for source_node, rules_map in sources:
+        for sel, decls in rules_map.items():
+            if not _is_focus_selector(sel):
+                continue
+            if _suppresses_outline(decls) and not _has_focus_replacement(decls):
+                if ":focus-visible" not in sel:
+                    fv_sel = sel.replace(":focus", ":focus-visible")
+                    if fv_sel in focus_visible_restores or "*:focus-visible" in focus_visible_restores or ":focus-visible" in focus_visible_restores:
+                        continue
+                issues.append(_make_issue(
+                    "focus-appearance",
+                    f"Selector '{sel}' removes focus outline without a visible replacement.",
+                    file_path,
+                    source_node.line,
+                    source_node.column,
+                    lines,
+                ))
+                continue
+
+            outline_color = _extract_outline_color(decls)
+            if outline_color is not None:
+                bg = _selector_base_bg(sel, merged_rules)
+                ratio = contrast_ratio(outline_color, bg)
+                if ratio < 3.0:
+                    issues.append(_make_issue(
+                        "focus-appearance",
+                        f"Focus outline contrast for '{sel}' is {ratio:.2f}:1 (WCAG 2.2 requires >= 3.0:1).",
+                        file_path,
+                        source_node.line,
+                        source_node.column,
+                        lines,
+                    ))
+
+    focus_prefixes = tuple(sel.split(":", 1)[0].strip() for sel in merged_rules if _is_focus_selector(sel))
+    for node in root.walk():
+        if _is_hidden_node(node):
+            continue
+        is_focusable = _is_interactive_target(node)
+        if not is_focusable and node.has_attr("tabindex"):
+            try:
+                is_focusable = int((node.attr("tabindex") or "").strip()) >= 0
+            except ValueError:
+                is_focusable = False
+        if not is_focusable:
+            continue
+
+        inline = node.attr("style")
+        if inline:
+            inline_decls = parse_declarations(inline)
+            if _suppresses_outline(inline_decls) and not _has_focus_replacement(inline_decls):
+                issues.append(_make_issue(
+                    "focus-appearance",
+                    f"Inline style on <{node.tag}> suppresses focus outline without a visible replacement.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+                continue
+
+        base_decls = _node_css_declarations(node, merged_rules)
+        if _suppresses_outline(base_decls) and not _has_focus_replacement(base_decls):
+            cls_tokens = {f".{c.lower()}" for c in (node.attr("class") or "").split()}
+            node_id = (node.attr("id") or "").strip().lower()
+            candidates = {node.tag, "*", ""} | cls_tokens | ({f"#{node_id}"} if node_id else set())
+            has_focus_rule = any(prefix in candidates for prefix in focus_prefixes)
+            if not has_focus_rule:
+                issues.append(_make_issue(
+                    "focus-appearance",
+                    f"Element <{node.tag}> suppresses focus outline without a :focus or :focus-visible replacement.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
     "page-title": check_page_title,
@@ -736,6 +995,8 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,
+    "target-size": check_target_size,
+    "focus-appearance": check_focus_appearance,
 }
 
 

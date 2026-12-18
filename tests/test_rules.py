@@ -176,6 +176,54 @@ class RuleEngineTests(unittest.TestCase):
             issues = run_rules(parse_html(html_text), str(html_file), html_text)
             self.assertEqual([i.rule_id for i in issues], ["color-contrast"])
 
+    def test_wcag22_target_size_heuristics(self) -> None:
+        bad_html = """<html lang="en"><head><title>Targets</title>
+          <style>
+            .tiny { width: 18px; height: 18px; }
+            .border-box-tiny { width: 20px; height: 20px; padding: 6px; box-sizing: border-box; }
+          </style>
+        </head><body><main>
+          <button class="tiny">x</button>
+          <a href="/edit" class="border-box-tiny">Edit</a>
+        </main></body></html>"""
+        self.assertEqual(self._rule_ids(bad_html), ["target-size", "target-size"])
+
+        good_html = """<html lang="en"><head><title>Targets</title>
+          <style>
+            .padded-ok { width: 16px; height: 16px; padding: 6px; }
+            .sr-only { width: 1px; height: 1px; overflow: hidden; }
+            .min-ok { width: 16px; min-width: 24px; height: 24px; }
+          </style>
+        </head><body><main>
+          <a href="#main" class="sr-only">Skip</a>
+          <button class="padded-ok">+</button>
+          <button class="min-ok">OK</button>
+        </main></body></html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
+    def test_wcag22_focus_appearance_heuristics(self) -> None:
+        bad_html = """<html lang="en"><head><title>Focus</title>
+          <style>
+            button:focus { outline: none; }
+            a:focus-visible { outline: 2px solid #eeeeee; }
+          </style>
+        </head><body><main>
+          <button>Save</button>
+          <a href="/next" style="outline: 0;">Next</a>
+        </main></body></html>"""
+        self.assertEqual(self._rule_ids(bad_html), ["focus-appearance", "focus-appearance", "focus-appearance"])
+
+        good_html = """<html lang="en"><head><title>Focus</title>
+          <style>
+            button:focus:not(:focus-visible) { outline: none; }
+            button:focus-visible { outline: 2px solid #1d4ed8; }
+            .ring:focus { outline: none; box-shadow: 0 0 0 3px #1d4ed8; }
+          </style>
+        </head><body><main>
+          <button class="ring">Save</button>
+        </main></body></html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
     def test_disabled_rules_filtering(self) -> None:
         html = "<html><head><title>Hi</title></head><body><main></main></body></html>"
         issues = run_rules(parse_html(html), "test.html", html, disabled_rules={"html-lang"})

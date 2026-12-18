@@ -110,6 +110,20 @@ class TemplateAdapterTests(unittest.TestCase):
         self.assertIn("2 file(s) scanned", out)
         self.assertIn("img-alt", out)
 
+    def test_tsx_inline_style_target_size_and_focus(self) -> None:
+        tsx = self.root / "IconBtn.tsx"
+        tsx.write_text(
+            "export function IconBtn() {\n"
+            "  return <button style={{ width: 16, height: 16, outline: 0 }}>x</button>;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        report = scan_file(tsx)
+        self.assertEqual(
+            [i.rule_id for i in report.issues],
+            ["focus-appearance", "target-size"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

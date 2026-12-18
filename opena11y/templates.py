@@ -94,6 +94,36 @@ def _extract_vue_template(source: str) -> str:
     return prefix_newlines + normalized
 
 
+_JSX_STYLE_PROP_MAP: dict[str, tuple[str, bool]] = {
+    "color": ("color", False),
+    "backgroundColor": ("background-color", False),
+    "fontSize": ("font-size", True),
+    "fontWeight": ("font-weight", False),
+    "width": ("width", True),
+    "height": ("height", True),
+    "minWidth": ("min-width", True),
+    "minHeight": ("min-height", True),
+    "padding": ("padding", True),
+    "boxSizing": ("box-sizing", False),
+    "outline": ("outline", False),
+}
+
+
+def _extract_jsx_style_css(expr_strip: str) -> str:
+    """Convert literal properties in JSX style={{ ... }} into inline CSS declarations."""
+    css_parts: list[str] = []
+    for js_prop, (css_prop, numeric_px) in _JSX_STYLE_PROP_MAP.items():
+        str_m = re.search(rf"\b{js_prop}\s*:\s*['\"]([^'\"]+)['\"]", expr_strip)
+        if str_m:
+            css_parts.append(f"{css_prop}: {str_m.group(1)}")
+            continue
+        num_m = re.search(rf"\b{js_prop}\s*:\s*([0-9]+(?:\.[0-9]+)?)\b", expr_strip)
+        if num_m:
+            suffix = "px" if numeric_px and float(num_m.group(1)) != 0.0 else ""
+            css_parts.append(f"{css_prop}: {num_m.group(1)}{suffix}")
+    return "; ".join(css_parts)
+
+
 def _read_braced_expr(src: str, start_brace: int) -> tuple[str, int]:
     """Read balanced {...} JSX expression starting at index of '{'."""
     depth = 0
@@ -188,16 +218,9 @@ def _normalize_jsx_attrs(raw_attrs: str) -> str:
             elif mapped_name.lower() == "tabindex" and expr_strip.lstrip("-").isdigit():
                 out.append(f'tabindex="{expr_strip}"{newlines}')
             elif mapped_name.lower() == "style" and expr_strip.startswith("{") and expr_strip.endswith("}"):
-                # Extract simple color / backgroundColor literals from JSX style={{ ... }}
-                css_parts: list[str] = []
-                color_m = re.search(r"\bcolor\s*:\s*['\"]([^'\"]+)['\"]", expr_strip)
-                bg_m = re.search(r"\bbackgroundColor\s*:\s*['\"]([^'\"]+)['\"]", expr_strip)
-                if color_m:
-                    css_parts.append(f"color: {color_m.group(1)}")
-                if bg_m:
-                    css_parts.append(f"background-color: {bg_m.group(1)}")
-                if css_parts:
-                    out.append(f'style="{"; ".join(css_parts)}"{newlines}')
+                css_decl = _extract_jsx_style_css(expr_strip)
+                if css_decl:
+                    out.append(f'style="{css_decl}"{newlines}')
                 else:
                     out.append(newlines)
             elif mapped_name.lower().startswith("aria-") and expr_strip in ("true", "false"):
