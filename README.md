@@ -5,14 +5,14 @@
 Many community websites, open-source docs, and educational portals miss basic accessibility requirements (missing `alt` text, unlabeled form inputs, skipped headings, disabled zoom, low contrast, missing ARIA attributes, or missing `lang` attributes). OpenA11y runs in milliseconds with Python's standard library—no headless browser required—to catch issues early, explain *why* they matter, and help fix them.
 
 ## Features
-- **18 WCAG 2.1/2.2 Rules**:
+- **20 WCAG 2.1/2.2 Rules**:
   - Document & Navigation: `html-lang`, `page-title`, `landmark-main`, `heading-order`, `skip-link`, `meta-viewport-zoom`, `duplicate-id`, `tabindex-positive`.
   - Media, Forms & Tables: `img-alt`, `form-label`, `link-name`, `button-name`, `iframe-title`, `media-captions`, `table-headers`.
-  - ARIA & Visual Contrast: `aria-valid-attr`, `aria-required-attr`, `color-contrast` (supports hex, `rgb()`/`rgba()`, `hsl()`/`hsla()`, CSS named colors, alpha compositing, inline styles, and `<style>` rules).
+  - ARIA, Contrast & WCAG 2.2 CSS: `aria-valid-attr`, `aria-required-attr`, `color-contrast`, `target-size`, `focus-appearance` (supports hex, `rgb()`/`rgba()`, `hsl()`/`hsla()`, CSS named colors, alpha compositing, inline styles, `<style>` rules, and local `<link rel="stylesheet">` / `@import` files).
 - **Actionable Reports**: Output in `text`, `json`, `md` (Markdown), `sarif` (SARIF v2.1.0 for GitHub Code Scanning), or self-contained `html` with `--output`.
 - **Framework Template Support**: Scan `.jsx`, `.tsx`, and `.vue` components directly or across directories via `--templates`.
 - **Project Configuration**: Customize rules, thresholds, and exclusions using `.opena11y.json` and `.opena11yignore`.
-- **Safe Auto-Fix**: Preview (`--dry-run`) or apply (`--apply`) non-destructive fixes (`html-lang`, `img-alt`, `meta-viewport-zoom`).
+- **Safe Auto-Fix & Diff Previews**: Preview (`--dry-run`, `--diff`, `--format html -o diff.html`), review step-by-step (`--interactive`), or apply (`--apply`) non-destructive fixes (`html-lang`, `img-alt`, `meta-viewport-zoom`).
 - **CI-Ready**: Pre-commit hook (`.pre-commit-hooks.yaml`), GitHub Actions workflow template (`examples/ci/opena11y-workflow.yml`), and configurable `--fail-on` severity gates.
 
 ## Quick Start
@@ -26,8 +26,11 @@ python -m opena11y scan src/ --templates --format html --output a11y-report.html
 # Generate SARIF v2.1.0 output for GitHub Code Scanning
 python -m opena11y scan . --format sarif --output opena11y.sarif
 
-# Preview safe auto-fixes
+# Preview safe auto-fixes (text, unified diff, or accessible HTML diff)
 python -m opena11y fix examples/bad_page.html --dry-run
+python -m opena11y fix examples/bad_page.html --diff
+python -m opena11y fix examples/bad_page.html --format html --output fix-preview.html
+python -m opena11y fix examples/bad_page.html --interactive
 
 # List all supported WCAG rules
 python -m opena11y rules

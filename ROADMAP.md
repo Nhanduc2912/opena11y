@@ -22,7 +22,12 @@
 - [x] JSX / TSX / Vue template attribute extraction
 - [x] Pre-commit hook & GitHub Action workflow templates
 
-## Phase 4: Next Community Milestones
-- [ ] WCAG 2.2 target-size & focus-appearance CSS heuristics
-- [ ] Multi-file CSS stylesheet resolution (`<link rel="stylesheet">`)
-- [ ] Interactive TUI / HTML diff preview for auto-fixes
+## Phase 4: WCAG 2.2 Heuristics, Multi-File CSS & Interactive Fix Previews (Complete)
+- [x] WCAG 2.2 `target-size` & `focus-appearance` CSS heuristics
+- [x] Multi-file CSS stylesheet resolution (`<link rel="stylesheet">` and `@import`)
+- [x] Interactive terminal (`--interactive`) & HTML diff preview (`--format html`) for auto-fixes
+
+## Phase 5: Future Community Milestones
+- [ ] CSS custom property (`var(--token)`) resolution across stylesheets
+- [ ] ARIA landmark nesting & duplicate landmark label validation
+- [ ] Optional watch mode for local development feedback
