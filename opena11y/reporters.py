@@ -8,7 +8,7 @@ import json
 from pathlib import PurePosixPath
 
 from opena11y import __version__
-from opena11y.models import AuditSummary, Severity
+from opena11y.models import AuditSummary, FileFixPreview, Severity
 from opena11y.rules import RULES_REGISTRY
 
 
@@ -294,6 +294,135 @@ def format_html(summary: AuditSummary) -> str:
       {''.join(sections)}
     </main>
   </div>
+</body>
+</html>
+"""
+
+
+def _render_diff_lines_html(unified_diff: str) -> str:
+    if not unified_diff.strip():
+        return '<p class="ok-msg">No textual diff generated.</p>'
+    rendered: list[str] = []
+    for raw_line in unified_diff.splitlines():
+        esc = html.escape(raw_line)
+        if raw_line.startswith("+++") or raw_line.startswith("---"):
+            rendered.append(f'<div class="diff-line diff-meta">{esc}</div>')
+        elif raw_line.startswith("@@"):
+            rendered.append(f'<div class="diff-line diff-hunk">{esc}</div>')
+        elif raw_line.startswith("+"):
+            rendered.append(f'<div class="diff-line diff-add"><ins>{esc}</ins></div>')
+        elif raw_line.startswith("-"):
+            rendered.append(f'<div class="diff-line diff-del"><del>{esc}</del></div>')
+        else:
+            rendered.append(f'<div class="diff-line diff-ctx">{esc}</div>')
+    return f'<div class="diff-view" role="region" aria-label="Unified diff">{"".join(rendered)}</div>'
+
+
+def format_fix_diff_html(previews: list[FileFixPreview]) -> str:
+    """Format proposed auto-fixes as a self-contained, accessible interactive HTML diff preview."""
+    total_changes = sum(len(p.changes) for p in previews)
+    rule_counts: dict[str, int] = {}
+    for preview in previews:
+        for ch in preview.changes:
+            rule_counts[ch.rule_id] = rule_counts.get(ch.rule_id, 0) + 1
+
+    cards: list[str] = []
+    for idx, preview in enumerate(previews):
+        esc_path = html.escape(preview.file_path)
+        panel_id = f"diff-panel-{idx}"
+        change_items = "".join(
+            f"<li><code>{html.escape(ch.rule_id)}</code> (line {ch.line}): {html.escape(ch.description)}</li>"
+            for ch in preview.changes
+        )
+        diff_html = _render_diff_lines_html(preview.unified_diff)
+        cards.append(
+            '<section class="file-card">'
+            '<div class="card-header">'
+            f'<h2><span>{esc_path}</span> <span class="badge badge-pass">{len(preview.changes)} fix(es)</span></h2>'
+            f'<button type="button" class="toggle-btn" aria-expanded="true" aria-controls="{panel_id}" data-target="{panel_id}">Hide diff</button>'
+            "</div>"
+            f'<div id="{panel_id}" class="card-body">'
+            f'<ul class="change-list">{change_items}</ul>'
+            f"{diff_html}"
+            "</div>"
+            "</section>"
+        )
+
+    body_content = (
+        "".join(cards)
+        if cards
+        else '<section class="file-card"><p class="ok-msg">No safe auto-fixes needed.</p></section>'
+    )
+    rule_cards = "".join(
+        f'<div class="stat"><span class="stat-label">{html.escape(rule_id)}</span>'
+        f'<span class="stat-value">{count}</span></div>'
+        for rule_id, count in sorted(rule_counts.items())
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenA11y Auto-Fix Diff Preview</title>
+  <style>
+    :root {{ color-scheme: light; }}
+    body {{ font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; background: #f8fafc; color: #0f172a; line-height: 1.5; }}
+    .container {{ max-width: 1080px; margin: 0 auto; padding: 2rem 1.25rem; }}
+    header {{ margin-bottom: 1.5rem; }}
+    h1 {{ margin: 0 0 0.25rem; font-size: 1.85rem; }}
+    .subtitle {{ color: #334155; margin: 0; }}
+    .stats {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; margin: 1.5rem 0; }}
+    .stat {{ background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 0.85rem 1rem; }}
+    .stat-label {{ display: block; font-size: 0.8rem; color: #475569; text-transform: uppercase; letter-spacing: 0.04em; }}
+    .stat-value {{ font-size: 1.5rem; font-weight: 700; color: #0f172a; }}
+    .file-card {{ background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem; }}
+    .card-header {{ display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.75rem; }}
+    .card-header h2 {{ margin: 0; font-size: 1.15rem; display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }}
+    .badge {{ padding: 0.2rem 0.65rem; border-radius: 999px; font-size: 0.875rem; font-weight: 700; }}
+    .badge-pass {{ background: #dcfce7; color: #14532d; }}
+    .toggle-btn {{ min-height: 36px; min-width: 92px; padding: 0.4rem 0.85rem; border: 1px solid #64748b; border-radius: 6px; background: #ffffff; color: #0f172a; font-weight: 600; cursor: pointer; }}
+    .toggle-btn:hover {{ background: #f1f5f9; }}
+    .toggle-btn:focus-visible {{ outline: 2px solid #1d4ed8; outline-offset: 2px; }}
+    .change-list {{ margin: 0 0 0.85rem; padding-left: 1.25rem; color: #1e293b; }}
+    .diff-view {{ border: 1px solid #cbd5e1; border-radius: 6px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.84rem; background: #ffffff; }}
+    .diff-line {{ padding: 0.15rem 0.65rem; white-space: pre; }}
+    .diff-meta {{ background: #f1f5f9; color: #334155; font-weight: 600; }}
+    .diff-hunk {{ background: #eff6ff; color: #1e3a8a; font-weight: 600; }}
+    .diff-add {{ background: #dcfce7; color: #14532d; }}
+    .diff-del {{ background: #fee2e2; color: #7f1d1d; }}
+    .diff-add ins {{ text-decoration: none; }}
+    .diff-del del {{ text-decoration: none; }}
+    .ok-msg {{ color: #14532d; font-weight: 600; margin: 0; }}
+    [hidden] {{ display: none; }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>OpenA11y Auto-Fix Diff Preview</h1>
+      <p class="subtitle">Dry-run patch review generated by OpenA11y v{html.escape(__version__)}</p>
+    </header>
+    <main>
+      <section aria-label="Auto-fix summary" class="stats">
+        <div class="stat"><span class="stat-label">Files Modified</span><span class="stat-value">{len(previews)}</span></div>
+        <div class="stat"><span class="stat-label">Total Safe Fixes</span><span class="stat-value">{total_changes}</span></div>
+        {rule_cards}
+      </section>
+      {body_content}
+    </main>
+  </div>
+  <script>
+    document.querySelectorAll('.toggle-btn').forEach(function (btn) {{
+      btn.addEventListener('click', function () {{
+        var target = document.getElementById(btn.getAttribute('data-target'));
+        var expanded = btn.getAttribute('aria-expanded') === 'true';
+        btn.setAttribute('aria-expanded', String(!expanded));
+        btn.textContent = expanded ? 'Show diff' : 'Hide diff';
+        if (target) {{ target.hidden = expanded; }}
+      }});
+    }});
+  </script>
 </body>
 </html>
 """

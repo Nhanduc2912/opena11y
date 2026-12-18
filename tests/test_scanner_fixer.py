@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from opena11y.fixer import fix_path
+from opena11y.fixer import fix_path, interactive_fix, preview_fixes
 from opena11y.reporters import format_json, format_markdown, format_text
 from opena11y.scanner import scan_path
 
@@ -63,6 +63,32 @@ class ScannerAndFixerTests(unittest.TestCase):
         self.assertEqual(len(changes), 1)
         self.assertEqual(changes[0].rule_id, "meta-viewport-zoom")
         self.assertEqual(scan_path(vp).total_issues, 0)
+
+    def test_preview_fixes_and_interactive_fix(self) -> None:
+        second = self.root / "second.html"
+        second.write_text(
+            "<html><head><title>Two</title></head><body><main>Hi</main></body></html>",
+            encoding="utf-8",
+        )
+        previews = preview_fixes(self.root, default_lang="en")
+        self.assertEqual(len(previews), 2)
+        self.assertIn("--- a/", previews[0].unified_diff)
+        self.assertIn('+<html lang="en">', previews[0].unified_diff)
+
+        # Interactive: skip first ('n'), apply second ('y')
+        answers = iter(["n", "y"])
+        logs: list[str] = []
+        applied = interactive_fix(
+            self.root,
+            default_lang="en",
+            input_fn=lambda _prompt: next(answers),
+            output_fn=logs.append,
+        )
+        self.assertEqual(len(applied), 1)
+        self.assertNotIn('lang="en"', self.sample.read_text(encoding="utf-8"))
+        self.assertIn('lang="en"', second.read_text(encoding="utf-8"))
+        self.assertTrue(any("[Skipped]" in line for line in logs))
+        self.assertTrue(any("[Applied]" in line for line in logs))
 
 
 if __name__ == "__main__":

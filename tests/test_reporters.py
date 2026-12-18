@@ -8,9 +8,10 @@ import unittest
 from pathlib import Path
 
 from opena11y.cli import main
+from opena11y.fixer import preview_fixes
 from opena11y.models import AuditSummary, FileReport, Issue, Severity
 from opena11y.parser import parse_html
-from opena11y.reporters import format_html, format_sarif
+from opena11y.reporters import format_fix_diff_html, format_html, format_sarif
 from opena11y.rules import RULES_REGISTRY, run_rules
 
 
@@ -98,6 +99,16 @@ class ReporterTests(unittest.TestCase):
             self.assertEqual(code2, 0)
             self.assertTrue(html_out.exists())
             self.assertIn("<title>OpenA11y Accessibility Report</title>", html_out.read_text(encoding="utf-8"))
+
+    def test_html_fix_diff_preview_is_accessible_and_escaped(self) -> None:
+        examples = Path(__file__).resolve().parent.parent / "examples"
+        previews = preview_fixes(examples / "bad_page.html")
+        diff_html = format_fix_diff_html(previews)
+        self.assertIn("OpenA11y Auto-Fix Diff Preview", diff_html)
+        self.assertIn("&lt;html lang=&quot;en&quot;&gt;", diff_html)
+        # Self-audit: the generated HTML diff preview itself must have 0 accessibility issues
+        issues = run_rules(parse_html(diff_html), "fix-diff.html", diff_html)
+        self.assertEqual(issues, [])
 
 
 if __name__ == "__main__":

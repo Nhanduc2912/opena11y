@@ -8,9 +8,16 @@ from typing import Sequence
 
 from opena11y import __version__
 from opena11y.config import load_config
-from opena11y.fixer import fix_path
+from opena11y.fixer import fix_path, interactive_fix, preview_fixes
 from opena11y.models import Severity
-from opena11y.reporters import format_html, format_json, format_markdown, format_sarif, format_text
+from opena11y.reporters import (
+    format_fix_diff_html,
+    format_html,
+    format_json,
+    format_markdown,
+    format_sarif,
+    format_text,
+)
 from opena11y.rules import RULES_REGISTRY
 from opena11y.scanner import scan_path
 
@@ -76,11 +83,34 @@ def build_parser() -> argparse.ArgumentParser:
     fix_mode = fix_cmd.add_mutually_exclusive_group()
     fix_mode.add_argument("--dry-run", action="store_true", help="Preview fixes without modifying files (default).")
     fix_mode.add_argument("--apply", action="store_true", help="Write safe fixes to disk.")
+    fix_mode.add_argument("-i", "--interactive", action="store_true", help="Review diffs interactively and apply per file.")
+    fix_cmd.add_argument("--diff", action="store_true", help="Output unified diff preview for proposed fixes.")
+    fix_cmd.add_argument(
+        "--format",
+        choices=["text", "diff", "html"],
+        default="text",
+        help="Fix preview output format (default: text).",
+    )
+    fix_cmd.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional file path to write the fix preview report (e.g. HTML diff) instead of stdout.",
+    )
     fix_cmd.add_argument("--lang", default=None, help="Default language tag for missing <html lang>.")
     fix_cmd.add_argument("--config", type=Path, default=None, help="Path to .opena11y.json configuration file.")
 
     subparsers.add_parser("rules", help="List all supported WCAG accessibility rules.")
     return parser
+
+
+def _emit_output(rendered: str, output_path: Path | None) -> None:
+    if output_path is not None:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(rendered, encoding="utf-8")
+    else:
+        print(rendered)
 
 
 def _should_fail(counts: dict[str, int], threshold: str) -> bool:
@@ -124,11 +154,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             rendered = format_html(summary)
         else:
             rendered = format_text(summary)
-        if args.output is not None:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(rendered, encoding="utf-8")
-        else:
-            print(rendered)
+        _emit_output(rendered, args.output)
         threshold = args.fail_on or cfg.fail_on or "serious"
         return 1 if _should_fail(summary.counts_by_severity, threshold) else 0
 
@@ -136,16 +162,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             cfg = load_config(args.target, config_path=args.config)
             default_lang = args.lang or cfg.default_lang or "en"
-            changes = fix_path(args.target, apply=args.apply, default_lang=default_lang)
+            if args.interactive:
+                interactive_fix(args.target, default_lang=default_lang)
+                return 0
+            previews = preview_fixes(args.target, default_lang=default_lang)
+            if args.apply:
+                changes = fix_path(args.target, apply=True, default_lang=default_lang)
+            else:
+                changes = [ch for preview in previews for ch in preview.changes]
         except (FileNotFoundError, ValueError) as exc:
             print(f"Error: {exc}")
             return 2
+        fmt = "diff" if args.diff and args.format == "text" else args.format
+        if fmt == "html":
+            _emit_output(format_fix_diff_html(previews), args.output)
+            return 0
         if not changes:
             print("No safe auto-fixes needed.")
             return 0
+        if fmt == "diff":
+            rendered = "\n\n".join(p.unified_diff for p in previews if p.unified_diff)
+            _emit_output(rendered, args.output)
+            return 0
         mode = "Applied" if args.apply else "Dry-run"
-        for ch in changes:
-            print(f"[{mode}] {ch.file_path}:{ch.line} ({ch.rule_id}) - {ch.description}")
+        lines = [f"[{mode}] {ch.file_path}:{ch.line} ({ch.rule_id}) - {ch.description}" for ch in changes]
+        _emit_output("\n".join(lines), args.output)
         return 0
 
     return 1

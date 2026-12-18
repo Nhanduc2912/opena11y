@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -40,6 +41,26 @@ class CliTests(unittest.TestCase):
         code, out = self._run("fix", str(EXAMPLES_DIR / "bad_page.html"), "--dry-run")
         self.assertEqual(code, 0)
         self.assertIn("[Dry-run]", out)
+
+    def test_fix_diff_and_html_preview(self) -> None:
+        code, out = self._run("fix", str(EXAMPLES_DIR / "bad_page.html"), "--diff")
+        self.assertEqual(code, 0)
+        self.assertIn("--- a/", out)
+        self.assertIn('+<html lang="en">', out)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            html_out = Path(tmp) / "fix-preview.html"
+            code_html, _ = self._run(
+                "fix",
+                str(EXAMPLES_DIR / "bad_page.html"),
+                "--format",
+                "html",
+                "-o",
+                str(html_out),
+            )
+            self.assertEqual(code_html, 0)
+            self.assertTrue(html_out.exists())
+            self.assertIn("OpenA11y Auto-Fix Diff Preview", html_out.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

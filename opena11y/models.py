@@ -79,3 +79,14 @@ class FixChange:
     rule_id: str
     line: int
     description: str
+
+
+@dataclass(frozen=True)
+class FileFixPreview:
+    """Proposed auto-fix diff preview for a single file."""
+
+    file_path: str
+    original_text: str
+    updated_text: str
+    changes: list[FixChange]
+    unified_diff: str
