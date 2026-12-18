@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from opena11y.contrast import (
     BLACK,
@@ -11,10 +13,13 @@ from opena11y.contrast import (
     composite_over,
     contrast_ratio,
     is_large_text,
+    load_stylesheet_file,
     meets_wcag_aa,
     meets_wcag_aaa,
     parse_color,
+    parse_css_length_px,
     parse_declarations,
+    parse_padding_px,
     parse_stylesheet_rules,
     relative_luminance,
 )
@@ -73,6 +78,33 @@ class ContrastTests(unittest.TestCase):
         self.assertIn("body", sheet)
         self.assertIn(".muted", sheet)
         self.assertEqual(sheet["span.dim"]["color"], "#999")
+
+    def test_css_length_and_padding_parsing(self) -> None:
+        self.assertAlmostEqual(parse_css_length_px("24px") or 0.0, 24.0)
+        self.assertAlmostEqual(parse_css_length_px("1.5rem !important") or 0.0, 24.0)
+        self.assertAlmostEqual(parse_css_length_px("18pt") or 0.0, 24.0)
+        self.assertEqual(parse_css_length_px("0"), 0.0)
+        self.assertIsNone(parse_css_length_px("auto"))
+
+        self.assertEqual(parse_padding_px({"padding": "4px 8px"}), (4.0, 8.0, 4.0, 8.0))
+        self.assertEqual(
+            parse_padding_px({"padding": "4px", "padding-left": "12px"}),
+            (4.0, 4.0, 4.0, 12.0),
+        )
+
+    def test_load_stylesheet_file_with_import_and_cycle_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tokens = root / "tokens.css"
+            main = root / "main.css"
+            tokens.write_text("@import 'main.css';\n.badge { color: #999999; }", encoding="utf-8")
+            main.write_text("@import url('tokens.css');\nbody { background-color: #ffffff; }", encoding="utf-8")
+
+            loaded = load_stylesheet_file("main.css?v=2#top", root)
+            rules = parse_stylesheet_rules(loaded)
+            self.assertIn("body", rules)
+            self.assertIn(".badge", rules)
+            self.assertEqual(load_stylesheet_file("https://cdn.example.com/app.css", root), "")
 
 
 if __name__ == "__main__":

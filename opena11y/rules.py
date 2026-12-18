@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
 from opena11y.contrast import (
@@ -11,6 +12,7 @@ from opena11y.contrast import (
     composite_over,
     contrast_ratio,
     is_large_text,
+    load_stylesheet_file,
     meets_wcag_aa,
     parse_color,
     parse_declarations,
@@ -602,13 +604,34 @@ def check_tabindex_positive(root: HtmlNode, file_path: str, lines: list[str]) ->
     return issues
 
 
-def _collect_stylesheet_rules(root: HtmlNode) -> dict[str, dict[str, str]]:
-    merged: dict[str, dict[str, str]] = {}
+def _collect_stylesheet_sources(root: HtmlNode, file_path: str = "") -> list[tuple[HtmlNode, dict[str, dict[str, str]]]]:
+    """Collect parsed CSS rules per <style> or local <link rel='stylesheet'> node."""
+    sources: list[tuple[HtmlNode, dict[str, dict[str, str]]]] = []
+    base_dir = Path(file_path).parent if file_path else None
+    visited: set[Path] = set()
     for node in root.walk():
         if node.tag == "style":
             css_text = " ".join(node.text_parts)
-            for sel, decls in parse_stylesheet_rules(css_text).items():
-                merged.setdefault(sel, {}).update(decls)
+            parsed = parse_stylesheet_rules(css_text)
+            if parsed:
+                sources.append((node, parsed))
+        elif node.tag == "link" and base_dir is not None:
+            rel_tokens = (node.attr("rel") or "").strip().lower().split()
+            href = (node.attr("href") or "").strip()
+            if "stylesheet" in rel_tokens and href:
+                css_text = load_stylesheet_file(href, base_dir, visited=visited)
+                if css_text:
+                    parsed = parse_stylesheet_rules(css_text)
+                    if parsed:
+                        sources.append((node, parsed))
+    return sources
+
+
+def _collect_stylesheet_rules(root: HtmlNode, file_path: str = "") -> dict[str, dict[str, str]]:
+    merged: dict[str, dict[str, str]] = {}
+    for _, parsed in _collect_stylesheet_sources(root, file_path):
+        for sel, decls in parsed.items():
+            merged.setdefault(sel, {}).update(decls)
     return merged
 
 
@@ -633,7 +656,7 @@ def _node_css_declarations(node: HtmlNode, sheet_rules: dict[str, dict[str, str]
 
 
 def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
-    sheet_rules = _collect_stylesheet_rules(root)
+    sheet_rules = _collect_stylesheet_rules(root, file_path)
     issues: list[Issue] = []
 
     def visit(

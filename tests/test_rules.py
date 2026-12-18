@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from opena11y.parser import parse_html
 from opena11y.rules import run_rules
@@ -151,6 +153,28 @@ class RuleEngineTests(unittest.TestCase):
           <h1 style="color: #767676; background-color: #ffffff;">Large heading passes AA</h1>
         </main></body></html>"""
         self.assertEqual(self._rule_ids(good_html), [])
+
+    def test_external_stylesheet_link_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            css_dir = root / "styles"
+            css_dir.mkdir()
+            (css_dir / "site.css").write_text(
+                ".subtle { color: #aaaaaa; background-color: #ffffff; }",
+                encoding="utf-8",
+            )
+            html_file = root / "index.html"
+            html_text = """<!DOCTYPE html>
+            <html lang="en">
+            <head>
+              <title>External CSS</title>
+              <link rel="stylesheet" href="styles/site.css">
+            </head>
+            <body><main><p class="subtle">Low contrast from external CSS</p></main></body>
+            </html>"""
+            html_file.write_text(html_text, encoding="utf-8")
+            issues = run_rules(parse_html(html_text), str(html_file), html_text)
+            self.assertEqual([i.rule_id for i in issues], ["color-contrast"])
 
     def test_disabled_rules_filtering(self) -> None:
         html = "<html><head><title>Hi</title></head><body><main></main></body></html>"

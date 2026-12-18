@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 # Core CSS color keywords (case-insensitive) mapped to (R, G, B, A).
 CSS_NAMED_COLORS: dict[str, tuple[int, int, int, float]] = {
@@ -64,7 +65,13 @@ _HEX_RE = re.compile(r"^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 _FUNC_RE = re.compile(r"^(rgba?|hsla?)\(\s*([^)]+)\s*\)$", re.IGNORECASE)
 _STYLE_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _CSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
-_FONT_SIZE_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*(px|pt|rem|em)?$", re.IGNORECASE)
+_LENGTH_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*(px|pt|rem|em)?$", re.IGNORECASE)
+_IMPORTANT_RE = re.compile(r"\s*!important\s*$", re.IGNORECASE)
+_CSS_IMPORT_RE = re.compile(
+    r"@import\s+(?:url\(\s*)?(['\"])([^'\"]+)\1\s*\)?\s*[^;]*;",
+    re.IGNORECASE,
+)
+_REMOTE_URI_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -160,7 +167,7 @@ def parse_color(value: str) -> RGBA | None:
     if not text:
         return None
     # Strip !important suffix if present
-    text = re.sub(r"\s*!important\s*$", "", text, flags=re.IGNORECASE).strip()
+    text = _IMPORTANT_RE.sub("", text).strip()
     lower = text.lower()
 
     if lower in CSS_NAMED_COLORS:
@@ -306,9 +313,10 @@ def parse_stylesheet_rules(css_text: str) -> dict[str, dict[str, str]]:
     return rules
 
 
-def parse_font_size_px(font_size: str) -> float | None:
-    """Convert common CSS font-size units (px, pt, rem, em) into pixels."""
-    match = _FONT_SIZE_RE.match(font_size.strip())
+def parse_css_length_px(value: str) -> float | None:
+    """Convert a CSS length value (px, pt, rem, em) into CSS pixels."""
+    cleaned = _IMPORTANT_RE.sub("", value.strip()).strip()
+    match = _LENGTH_RE.match(cleaned)
     if not match:
         return None
     val = float(match.group(1))
@@ -320,6 +328,87 @@ def parse_font_size_px(font_size: str) -> float | None:
     if unit in ("rem", "em"):
         return val * 16.0
     return None
+
+
+def parse_font_size_px(font_size: str) -> float | None:
+    """Convert common CSS font-size units (px, pt, rem, em) into pixels."""
+    return parse_css_length_px(font_size)
+
+
+def parse_padding_px(decls: dict[str, str]) -> tuple[float, float, float, float]:
+    """Return (top, right, bottom, left) padding in CSS pixels from declarations."""
+    top = right = bottom = left = 0.0
+    shorthand = decls.get("padding")
+    if shorthand:
+        cleaned = _IMPORTANT_RE.sub("", shorthand.strip()).strip()
+        tokens = cleaned.split()
+        parsed = [parse_css_length_px(tok) for tok in tokens]
+        if parsed and all(v is not None for v in parsed):
+            vals = [v for v in parsed if v is not None]
+            if len(vals) == 1:
+                top = right = bottom = left = vals[0]
+            elif len(vals) == 2:
+                top = bottom = vals[0]
+                right = left = vals[1]
+            elif len(vals) == 3:
+                top, right, bottom = vals[0], vals[1], vals[2]
+                left = right
+            elif len(vals) >= 4:
+                top, right, bottom, left = vals[0], vals[1], vals[2], vals[3]
+    for side, idx in (("padding-top", 0), ("padding-right", 1), ("padding-bottom", 2), ("padding-left", 3)):
+        if side in decls:
+            val = parse_css_length_px(decls[side])
+            if val is not None:
+                if idx == 0:
+                    top = val
+                elif idx == 1:
+                    right = val
+                elif idx == 2:
+                    bottom = val
+                else:
+                    left = val
+    return top, right, bottom, left
+
+
+def _resolve_local_stylesheet_path(href: str, base_dir: Path) -> Path | None:
+    raw = href.strip()
+    if not raw or _REMOTE_URI_RE.match(raw):
+        return None
+    clean = raw.split("?", 1)[0].split("#", 1)[0].strip()
+    if not clean:
+        return None
+    candidate = base_dir / clean
+    if candidate.is_file():
+        return candidate
+    if clean.startswith("/"):
+        rooted = base_dir / clean.lstrip("/")
+        if rooted.is_file():
+            return rooted
+    return None
+
+
+def load_stylesheet_file(
+    href: str,
+    base_dir: Path,
+    visited: set[Path] | None = None,
+) -> str:
+    """Load a local CSS stylesheet and recursively inline relative @import files."""
+    resolved = _resolve_local_stylesheet_path(href, base_dir)
+    if resolved is None:
+        return ""
+    real_path = resolved.resolve()
+    seen = visited if visited is not None else set()
+    if real_path in seen:
+        return ""
+    seen.add(real_path)
+
+    css_text = real_path.read_text(encoding="utf-8", errors="replace")
+
+    def _expand_import(match: re.Match[str]) -> str:
+        imported_href = match.group(2)
+        return load_stylesheet_file(imported_href, real_path.parent, seen)
+
+    return _CSS_IMPORT_RE.sub(_expand_import, css_text)
 
 
 def is_bold_weight(font_weight: str | None) -> bool:
