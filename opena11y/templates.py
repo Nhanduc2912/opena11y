@@ -106,12 +106,18 @@ _JSX_STYLE_PROP_MAP: dict[str, tuple[str, bool]] = {
     "padding": ("padding", True),
     "boxSizing": ("box-sizing", False),
     "outline": ("outline", False),
+    "outlineColor": ("outline-color", False),
+    "outlineStyle": ("outline-style", False),
+    "outlineWidth": ("outline-width", True),
+    "boxShadow": ("box-shadow", False),
 }
 
 
 def _extract_jsx_style_css(expr_strip: str) -> str:
     """Convert literal properties in JSX style={{ ... }} into inline CSS declarations."""
     css_parts: list[str] = []
+    for var_m in re.finditer(r"['\"](--[a-zA-Z0-9_-]+)['\"]\s*:\s*['\"]([^'\"]+)['\"]", expr_strip):
+        css_parts.append(f"{var_m.group(1)}: {var_m.group(2)}")
     for js_prop, (css_prop, numeric_px) in _JSX_STYLE_PROP_MAP.items():
         str_m = re.search(rf"\b{js_prop}\s*:\s*['\"]([^'\"]+)['\"]", expr_strip)
         if str_m:

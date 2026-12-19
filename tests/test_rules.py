@@ -229,6 +229,46 @@ class RuleEngineTests(unittest.TestCase):
         issues = run_rules(parse_html(html), "test.html", html, disabled_rules={"html-lang"})
         self.assertEqual(issues, [])
 
+    def test_css_custom_properties_across_stylesheets_and_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tokens.css").write_text(
+                ":root { --surface: #ffffff; --ink-low: #aaaaaa; --ink-ok: #111111; --btn-size: 16px; --ring-low: #eeeeee; }",
+                encoding="utf-8",
+            )
+            (root / "app.css").write_text(
+                "@import 'tokens.css';\n"
+                "body { background-color: var(--surface); color: var(--ink-ok); }\n"
+                ".muted { color: var(--ink-low); }\n"
+                ".icon-btn { width: var(--btn-size); height: var(--btn-size); }\n"
+                ".icon-btn:focus-visible { outline: 2px solid var(--ring-low); }\n",
+                encoding="utf-8",
+            )
+            html_file = root / "index.html"
+            html_text = """<!DOCTYPE html>
+            <html lang="en">
+            <head>
+              <title>CSS Tokens</title>
+              <link rel="stylesheet" href="app.css">
+            </head>
+            <body>
+              <main>
+                <p class="muted">Low contrast via var()</p>
+                <div style="--ink-ok: #bbbbbb;">
+                  <p style="color: var(--ink-ok); background-color: var(--surface);">Inherited override low contrast</p>
+                </div>
+                <p style="color: var(--undefined-token, #111111); background-color: var(--surface);">Fallback ok</p>
+                <button class="icon-btn">x</button>
+              </main>
+            </body>
+            </html>"""
+            html_file.write_text(html_text, encoding="utf-8")
+            issues = run_rules(parse_html(html_text), str(html_file), html_text)
+            rule_ids = [i.rule_id for i in issues]
+            self.assertEqual(rule_ids.count("color-contrast"), 2)
+            self.assertEqual(rule_ids.count("target-size"), 1)
+            self.assertEqual(rule_ids.count("focus-appearance"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

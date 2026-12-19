@@ -10,6 +10,7 @@ from opena11y.contrast import (
     BLACK,
     WHITE,
     RGBA,
+    collect_root_variables,
     composite_over,
     contrast_ratio,
     is_large_text,
@@ -22,6 +23,8 @@ from opena11y.contrast import (
     parse_padding_px,
     parse_stylesheet_rules,
     relative_luminance,
+    resolve_css_var,
+    resolve_declarations_vars,
 )
 
 
@@ -105,6 +108,25 @@ class ContrastTests(unittest.TestCase):
             self.assertIn("body", rules)
             self.assertIn(".badge", rules)
             self.assertEqual(load_stylesheet_file("https://cdn.example.com/app.css", root), "")
+
+    def test_css_var_resolution_fallbacks_and_cycles(self) -> None:
+        sheet = parse_stylesheet_rules(
+            ":root { --fg: #111111; --muted: var(--fg); --bg: rgba(255, 255, 255, 1); --cycle-a: var(--cycle-b); --cycle-b: var(--cycle-a); }"
+        )
+        root_vars = collect_root_variables(sheet)
+        self.assertEqual(resolve_css_var("var(--muted)", root_vars), "#111111")
+        self.assertEqual(resolve_css_var("var(--missing, rgba(0, 0, 0, 0.5))", root_vars), "rgba(0, 0, 0, 0.5)")
+        self.assertEqual(resolve_css_var("var(--missing, var(--fg))", root_vars), "#111111")
+        # Cycle safely falls back or stays unresolved without infinite recursion
+        self.assertEqual(resolve_css_var("var(--cycle-a, #222222)", root_vars), "#222222")
+        self.assertEqual(resolve_css_var("var(--cycle-a)", root_vars), "var(--cycle-a)")
+
+        resolved = resolve_declarations_vars(
+            parse_declarations("--local: #767676 !important; color: var(--local); padding: var(--py, 4px) var(--px, 8px);"),
+            root_vars,
+        )
+        self.assertEqual(resolved["color"], "#767676")
+        self.assertEqual(resolved["padding"], "4px 8px")
 
 
 if __name__ == "__main__":

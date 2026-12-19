@@ -286,11 +286,158 @@ def parse_declarations(css_block: str) -> dict[str, str]:
         if ":" not in item:
             continue
         prop, val = item.split(":", 1)
-        prop_name = prop.strip().lower()
+        raw_prop = prop.strip()
+        prop_name = raw_prop if raw_prop.startswith("--") else raw_prop.lower()
         prop_val = val.strip()
         if prop_name and prop_val:
             decls[prop_name] = prop_val
     return decls
+
+
+def extract_css_variables(decls: dict[str, str]) -> dict[str, str]:
+    """Extract custom properties (--token) from a declaration mapping."""
+    return {
+        prop: _IMPORTANT_RE.sub("", val).strip()
+        for prop, val in decls.items()
+        if prop.startswith("--") and val.strip()
+    }
+
+
+def collect_root_variables(sheet_rules: dict[str, dict[str, str]]) -> dict[str, str]:
+    """Collect global CSS custom properties in cascade order (*, :root, html, body)."""
+    variables: dict[str, str] = {}
+    for selector in ("*", ":root", "html", "body"):
+        decls = sheet_rules.get(selector)
+        if decls:
+            variables.update(extract_css_variables(decls))
+    return variables
+
+
+def _find_matching_paren(text: str, open_idx: int) -> int:
+    """Return index of the ')' matching '(' at open_idx, or -1 if unbalanced."""
+    depth = 0
+    in_quote: str | None = None
+    i = open_idx
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+        else:
+            if ch in ("'", '"'):
+                in_quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return i
+        i += 1
+    return -1
+
+
+def _split_var_args(inner: str) -> tuple[str, str | None]:
+    """Split var(--name, fallback) into (name, fallback) respecting nested parens."""
+    depth = 0
+    in_quote: str | None = None
+    for i, ch in enumerate(inner):
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < len(inner):
+                continue
+            if ch == in_quote:
+                in_quote = None
+        else:
+            if ch in ("'", '"'):
+                in_quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth = max(0, depth - 1)
+            elif ch == "," and depth == 0:
+                return inner[:i].strip(), inner[i + 1 :].strip()
+    return inner.strip(), None
+
+
+def resolve_css_var(
+    value: str,
+    variables: dict[str, str],
+    max_depth: int = 8,
+    _seen: frozenset[str] = frozenset(),
+) -> str:
+    """Resolve CSS var(--token[, fallback]) references with cycle protection."""
+    if max_depth <= 0 or "var(" not in value.lower():
+        return value
+
+    out: list[str] = []
+    i = 0
+    n = len(value)
+    lower = value.lower()
+
+    while i < n:
+        idx = lower.find("var(", i)
+        if idx == -1:
+            out.append(value[i:])
+            break
+        if idx > 0 and (value[idx - 1].isalnum() or value[idx - 1] in ("-", "_")):
+            out.append(value[i : idx + 4])
+            i = idx + 4
+            continue
+        out.append(value[i:idx])
+        close_idx = _find_matching_paren(value, idx + 3)
+        if close_idx == -1:
+            out.append(value[idx:])
+            break
+
+        raw_call = value[idx : close_idx + 1]
+        inner = value[idx + 4 : close_idx]
+        var_name, fallback = _split_var_args(inner)
+
+        resolved: str | None = None
+        if var_name.startswith("--") and var_name in variables and var_name not in _seen:
+            candidate = resolve_css_var(
+                variables[var_name],
+                variables,
+                max_depth=max_depth - 1,
+                _seen=_seen | {var_name},
+            ).strip()
+            if candidate and not (var_name in candidate and "var(" in candidate.lower()):
+                resolved = candidate
+
+        if resolved is None and fallback is not None:
+            fb_resolved = resolve_css_var(
+                fallback,
+                variables,
+                max_depth=max_depth - 1,
+                _seen=_seen,
+            ).strip()
+            if fb_resolved:
+                resolved = fb_resolved
+
+        out.append(resolved if resolved is not None else raw_call)
+        i = close_idx + 1
+
+    return "".join(out)
+
+
+def resolve_declarations_vars(decls: dict[str, str], variables: dict[str, str]) -> dict[str, str]:
+    """Return a copy of declarations with var(--token) references resolved."""
+    if not decls:
+        return {}
+    local_vars = extract_css_variables(decls)
+    merged_vars = {**variables, **local_vars} if local_vars else variables
+    resolved: dict[str, str] = {}
+    for prop, val in decls.items():
+        if prop.startswith("--"):
+            resolved[prop] = val
+        elif "var(" in val.lower():
+            resolved[prop] = resolve_css_var(val, merged_vars)
+        else:
+            resolved[prop] = val
+    return resolved
 
 
 def parse_stylesheet_rules(css_text: str) -> dict[str, dict[str, str]]:

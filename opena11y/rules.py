@@ -9,8 +9,10 @@ from opena11y.contrast import (
     BLACK,
     WHITE,
     RGBA,
+    collect_root_variables,
     composite_over,
     contrast_ratio,
+    extract_css_variables,
     is_large_text,
     load_stylesheet_file,
     meets_wcag_aa,
@@ -19,6 +21,7 @@ from opena11y.contrast import (
     parse_declarations,
     parse_padding_px,
     parse_stylesheet_rules,
+    resolve_declarations_vars,
 )
 from opena11y.models import Issue, RuleInfo, Severity
 from opena11y.parser import HtmlNode
@@ -673,8 +676,30 @@ def _node_css_declarations(node: HtmlNode, sheet_rules: dict[str, dict[str, str]
     return decls
 
 
+def _walk_nodes_with_decls(
+    root: HtmlNode,
+    sheet_rules: dict[str, dict[str, str]],
+) -> list[tuple[HtmlNode, dict[str, str], dict[str, str]]]:
+    """Walk DOM tree collecting resolved declarations and inherited CSS variables per node."""
+    results: list[tuple[HtmlNode, dict[str, str], dict[str, str]]] = []
+    root_vars = collect_root_variables(sheet_rules)
+
+    def _visit(node: HtmlNode, inherited_vars: dict[str, str]) -> None:
+        raw_decls = _node_css_declarations(node, sheet_rules)
+        local_vars = extract_css_variables(raw_decls)
+        node_vars = {**inherited_vars, **local_vars} if local_vars else inherited_vars
+        resolved_decls = resolve_declarations_vars(raw_decls, node_vars)
+        results.append((node, resolved_decls, node_vars))
+        for child in node.children:
+            _visit(child, node_vars)
+
+    _visit(root, root_vars)
+    return results
+
+
 def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     sheet_rules = _collect_stylesheet_rules(root, file_path)
+    root_vars = collect_root_variables(sheet_rules)
     issues: list[Issue] = []
 
     def visit(
@@ -683,11 +708,15 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
         inherited_bg: RGBA,
         inherited_font: dict[str, str],
         has_explicit_color: bool,
+        inherited_vars: dict[str, str],
     ) -> None:
         if node.tag in {"head", "script", "style", "noscript", "template", "svg"} or _is_hidden_node(node):
             return
 
-        decls = _node_css_declarations(node, sheet_rules)
+        raw_decls = _node_css_declarations(node, sheet_rules)
+        local_vars = extract_css_variables(raw_decls)
+        node_vars = {**inherited_vars, **local_vars} if local_vars else inherited_vars
+        decls = resolve_declarations_vars(raw_decls, node_vars)
         fg = inherited_fg
         bg = inherited_bg
         explicit = has_explicit_color
@@ -729,9 +758,9 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
                 ))
 
         for child in node.children:
-            visit(child, fg, bg, merged_font, explicit)
+            visit(child, fg, bg, merged_font, explicit, node_vars)
 
-    visit(root, BLACK, WHITE, {}, False)
+    visit(root, BLACK, WHITE, {}, False, root_vars)
     return issues
 
 
@@ -771,10 +800,9 @@ def check_target_size(root: HtmlNode, file_path: str, lines: list[str]) -> list[
     sheet_rules = _collect_stylesheet_rules(root, file_path)
     issues: list[Issue] = []
 
-    for node in root.walk():
+    for node, decls, _ in _walk_nodes_with_decls(root, sheet_rules):
         if _is_hidden_node(node) or not _is_interactive_target(node):
             continue
-        decls = _node_css_declarations(node, sheet_rules)
         raw_w = parse_css_length_px(decls["width"]) if "width" in decls else None
         raw_h = parse_css_length_px(decls["height"]) if "height" in decls else None
         if raw_w is None and raw_h is None:
@@ -868,12 +896,30 @@ def _is_focus_selector(sel: str) -> bool:
     return ":focus" in sel or ":focus-visible" in sel
 
 
-def _selector_base_bg(sel: str, merged_rules: dict[str, dict[str, str]]) -> RGBA:
+def _selector_vars(
+    sel: str,
+    merged_rules: dict[str, dict[str, str]],
+    root_vars: dict[str, str],
+) -> dict[str, str]:
+    base = sel.split(":", 1)[0].strip()
+    base_decls = merged_rules.get(base)
+    if not base_decls:
+        return root_vars
+    base_vars = extract_css_variables(base_decls)
+    return {**root_vars, **base_vars} if base_vars else root_vars
+
+
+def _selector_base_bg(
+    sel: str,
+    merged_rules: dict[str, dict[str, str]],
+    variables: dict[str, str],
+) -> RGBA:
     base = sel.split(":", 1)[0].strip()
     for candidate in (base, "body", ":root"):
-        decls = merged_rules.get(candidate)
-        if not decls:
+        raw_decls = merged_rules.get(candidate)
+        if not raw_decls:
             continue
+        decls = resolve_declarations_vars(raw_decls, variables)
         for prop in ("background-color", "background"):
             if prop in decls:
                 parsed = parse_color(decls[prop])
@@ -888,19 +934,25 @@ def check_focus_appearance(root: HtmlNode, file_path: str, lines: list[str]) -> 
     for _, rules_map in sources:
         for sel, decls in rules_map.items():
             merged_rules.setdefault(sel, {}).update(decls)
+    root_vars = collect_root_variables(merged_rules)
 
-    focus_visible_restores = {
-        sel: decls
-        for sel, decls in merged_rules.items()
-        if ":focus-visible" in sel and (not _suppresses_outline(decls) or _has_focus_replacement(decls))
-    }
+    focus_visible_restores: dict[str, dict[str, str]] = {}
+    for sel, raw_decls in merged_rules.items():
+        if ":focus-visible" not in sel:
+            continue
+        sel_vars = _selector_vars(sel, merged_rules, root_vars)
+        decls = resolve_declarations_vars(raw_decls, sel_vars)
+        if not _suppresses_outline(decls) or _has_focus_replacement(decls):
+            focus_visible_restores[sel] = decls
 
     issues: list[Issue] = []
 
     for source_node, rules_map in sources:
-        for sel, decls in rules_map.items():
+        for sel, raw_decls in rules_map.items():
             if not _is_focus_selector(sel):
                 continue
+            sel_vars = _selector_vars(sel, merged_rules, root_vars)
+            decls = resolve_declarations_vars(raw_decls, sel_vars)
             if _suppresses_outline(decls) and not _has_focus_replacement(decls):
                 if ":focus-visible" not in sel:
                     fv_sel = sel.replace(":focus", ":focus-visible")
@@ -918,7 +970,7 @@ def check_focus_appearance(root: HtmlNode, file_path: str, lines: list[str]) -> 
 
             outline_color = _extract_outline_color(decls)
             if outline_color is not None:
-                bg = _selector_base_bg(sel, merged_rules)
+                bg = _selector_base_bg(sel, merged_rules, sel_vars)
                 ratio = contrast_ratio(outline_color, bg)
                 if ratio < 3.0:
                     issues.append(_make_issue(
@@ -931,7 +983,7 @@ def check_focus_appearance(root: HtmlNode, file_path: str, lines: list[str]) -> 
                     ))
 
     focus_prefixes = tuple(sel.split(":", 1)[0].strip() for sel in merged_rules if _is_focus_selector(sel))
-    for node in root.walk():
+    for node, base_decls, node_vars in _walk_nodes_with_decls(root, merged_rules):
         if _is_hidden_node(node):
             continue
         is_focusable = _is_interactive_target(node)
@@ -945,7 +997,7 @@ def check_focus_appearance(root: HtmlNode, file_path: str, lines: list[str]) -> 
 
         inline = node.attr("style")
         if inline:
-            inline_decls = parse_declarations(inline)
+            inline_decls = resolve_declarations_vars(parse_declarations(inline), node_vars)
             if _suppresses_outline(inline_decls) and not _has_focus_replacement(inline_decls):
                 issues.append(_make_issue(
                     "focus-appearance",
@@ -957,7 +1009,6 @@ def check_focus_appearance(root: HtmlNode, file_path: str, lines: list[str]) -> 
                 ))
                 continue
 
-        base_decls = _node_css_declarations(node, merged_rules)
         if _suppresses_outline(base_decls) and not _has_focus_replacement(base_decls):
             cls_tokens = {f".{c.lower()}" for c in (node.attr("class") or "").split()}
             node_id = (node.attr("id") or "").strip().lower()
