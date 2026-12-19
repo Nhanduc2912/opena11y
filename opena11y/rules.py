@@ -243,6 +243,22 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="Removing focus outlines without a visible replacement prevents keyboard users from seeing where focus is.",
         suggestion="Keep the focus outline or provide a high-contrast (>= 3:1) replacement on :focus-visible.",
     ),
+    "landmark-nesting": RuleInfo(
+        rule_id="landmark-nesting",
+        title="ARIA landmarks must not be improperly nested",
+        wcag="1.3.1 / 4.1.2 (Level A)",
+        severity=Severity.MODERATE,
+        description="Top-level landmarks (main, banner, contentinfo, complementary) must not be nested inside other landmarks.",
+        suggestion="Move top-level landmarks to direct children of <body> and avoid nesting landmarks inside each other.",
+    ),
+    "landmark-unique": RuleInfo(
+        rule_id="landmark-unique",
+        title="Multiple landmarks of the same type must have unique labels",
+        wcag="1.3.1 / 2.4.1 (Level A)",
+        severity=Severity.MODERATE,
+        description="When a page has multiple landmarks with the same role (e.g., two <nav> regions), screen-reader users need distinct labels.",
+        suggestion="Ensure there is at most one <main> and give multiple landmarks of the same role distinct aria-label values.",
+    ),
 }
 
 
@@ -1027,6 +1043,173 @@ def check_focus_appearance(root: HtmlNode, file_path: str, lines: list[str]) -> 
     return issues
 
 
+_LANDMARK_ROLES = frozenset({
+    "banner", "complementary", "contentinfo", "form", "main", "navigation", "region", "search",
+})
+_TOP_LEVEL_LANDMARKS = frozenset({"main", "banner", "contentinfo", "complementary"})
+_SECTIONING_TAGS = frozenset({"article", "aside", "main", "nav", "section"})
+
+
+def _is_hidden_subtree(node: HtmlNode) -> bool:
+    curr: HtmlNode | None = node
+    while curr is not None:
+        if _is_hidden_node(curr):
+            return True
+        curr = curr.parent
+    return False
+
+
+def _build_id_map(root: HtmlNode) -> dict[str, HtmlNode]:
+    id_map: dict[str, HtmlNode] = {}
+    for node in root.walk():
+        node_id = (node.attr("id") or "").strip()
+        if node_id and node_id not in id_map:
+            id_map[node_id] = node
+    return id_map
+
+
+def _landmark_label(node: HtmlNode, id_map: dict[str, HtmlNode]) -> str:
+    aria_label = (node.attr("aria-label") or "").strip()
+    if aria_label:
+        return " ".join(aria_label.split())
+    labelledby = (node.attr("aria-labelledby") or "").strip()
+    if labelledby:
+        if labelledby == "dynamic":
+            return "dynamic"
+        parts = [id_map[ref].full_text() for ref in labelledby.split() if ref in id_map]
+        joined = " ".join(" ".join(parts).split())
+        if joined:
+            return joined
+    title = (node.attr("title") or "").strip()
+    if title:
+        return " ".join(title.split())
+    return ""
+
+
+def _landmark_role(node: HtmlNode, id_map: dict[str, HtmlNode]) -> str | None:
+    raw_role = (node.attr("role") or "").strip().lower()
+    if raw_role:
+        primary = raw_role.split()[0]
+        if primary in _LANDMARK_ROLES:
+            return primary
+        return None
+
+    if node.tag == "main":
+        return "main"
+    if node.tag == "nav":
+        return "navigation"
+    if node.tag == "aside":
+        return "complementary"
+    if node.tag == "search":
+        return "search"
+    if node.tag in ("header", "footer"):
+        parent = node.parent
+        while parent is not None:
+            if parent.tag in _SECTIONING_TAGS:
+                return None
+            parent = parent.parent
+        return "banner" if node.tag == "header" else "contentinfo"
+    if node.tag in ("section", "form"):
+        if _landmark_label(node, id_map):
+            return "region" if node.tag == "section" else "form"
+    return None
+
+
+def check_landmark_nesting(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    id_map = _build_id_map(root)
+    issues: list[Issue] = []
+
+    def visit(node: HtmlNode, ancestor_landmarks: list[str]) -> None:
+        if _is_hidden_node(node):
+            return
+        role = _landmark_role(node, id_map)
+        if role is not None and ancestor_landmarks:
+            outer = ancestor_landmarks[-1]
+            if role in _TOP_LEVEL_LANDMARKS:
+                issues.append(_make_issue(
+                    "landmark-nesting",
+                    f"Landmark '{role}' (<{node.tag}>) should not be nested inside '{outer}' landmark.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+            elif role == "navigation" and "navigation" in ancestor_landmarks:
+                issues.append(_make_issue(
+                    "landmark-nesting",
+                    f"Nested 'navigation' landmark (<{node.tag}>) inside another 'navigation' landmark.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+        next_ancestors = ancestor_landmarks + [role] if role is not None else ancestor_landmarks
+        for child in node.children:
+            visit(child, next_ancestors)
+
+    visit(root, [])
+    return issues
+
+
+def check_landmark_unique(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    id_map = _build_id_map(root)
+    by_role: dict[str, list[tuple[HtmlNode, str]]] = {}
+
+    for node in root.walk():
+        if _is_hidden_subtree(node):
+            continue
+        role = _landmark_role(node, id_map)
+        if role is None:
+            continue
+        label = _landmark_label(node, id_map)
+        by_role.setdefault(role, []).append((node, label))
+
+    issues: list[Issue] = []
+    for role, entries in by_role.items():
+        if len(entries) < 2:
+            continue
+        if role == "main":
+            for node, _ in entries[1:]:
+                issues.append(_make_issue(
+                    "landmark-unique",
+                    f"Document contains multiple 'main' landmarks (second <{node.tag}> found here); keep at most one visible main landmark.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+            continue
+
+        seen_labels: dict[str, int] = {}
+        for node, label in entries:
+            if not label:
+                issues.append(_make_issue(
+                    "landmark-unique",
+                    f"Multiple '{role}' landmarks exist; add a unique aria-label or aria-labelledby to <{node.tag}>.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+                continue
+            if label == "dynamic":
+                continue
+            norm_label = label.casefold()
+            if norm_label in seen_labels:
+                issues.append(_make_issue(
+                    "landmark-unique",
+                    f"Duplicate label '{label}' across multiple '{role}' landmarks (first seen on line {seen_labels[norm_label]}).",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+            else:
+                seen_labels[norm_label] = node.line
+
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
     "page-title": check_page_title,
@@ -1036,6 +1219,8 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "link-name": check_link_name,
     "button-name": check_button_name,
     "landmark-main": check_landmark_main,
+    "landmark-nesting": check_landmark_nesting,
+    "landmark-unique": check_landmark_unique,
     "meta-viewport-zoom": check_meta_viewport_zoom,
     "duplicate-id": check_duplicate_id,
     "iframe-title": check_iframe_title,

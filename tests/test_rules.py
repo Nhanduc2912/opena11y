@@ -269,6 +269,63 @@ class RuleEngineTests(unittest.TestCase):
             self.assertEqual(rule_ids.count("target-size"), 1)
             self.assertEqual(rule_ids.count("focus-appearance"), 1)
 
+    def test_landmark_nesting_and_section_header_footer_exceptions(self) -> None:
+        bad_html = """<!DOCTYPE html>
+        <html lang="en"><head><title>Landmarks</title></head>
+        <body>
+          <main>
+            <div role="banner">Nested banner</div>
+            <aside>Nested complementary</aside>
+            <nav aria-label="Outer">
+              <nav aria-label="Inner">Nested nav</nav>
+            </nav>
+          </main>
+        </body></html>"""
+        self.assertEqual(self._rule_ids(bad_html), ["landmark-nesting", "landmark-nesting", "landmark-nesting"])
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en"><head><title>Landmarks</title></head>
+        <body>
+          <header>Site Header</header>
+          <a href="#main">Skip</a>
+          <nav aria-label="Primary"><a href="/home">Home</a></nav>
+          <main id="main">
+            <article>
+              <header><h1>Article Title</h1></header>
+              <p>Body</p>
+              <footer>Author info</footer>
+            </article>
+          </main>
+          <aside aria-label="Related">Related links</aside>
+          <footer>Site Footer</footer>
+        </body></html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
+    def test_landmark_unique_labels_and_multiple_main(self) -> None:
+        bad_html = """<!DOCTYPE html>
+        <html lang="en"><head><title>Unique Landmarks</title></head>
+        <body>
+          <a href="#m1">Skip</a>
+          <nav><a href="/a">A</a></nav>
+          <nav aria-label="Menu"><a href="/b">B</a></nav>
+          <nav aria-labelledby="nav-title"><h2 id="nav-title">menu</h2><a href="/c">C</a></nav>
+          <main id="m1">First</main>
+          <main id="m2">Second</main>
+        </body></html>"""
+        issues = run_rules(parse_html(bad_html), "test.html", bad_html)
+        self.assertEqual([i.rule_id for i in issues], ["landmark-unique", "landmark-unique", "landmark-unique"])
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en"><head><title>Unique Landmarks</title></head>
+        <body>
+          <a href="#m1">Skip</a>
+          <nav aria-label="Primary"><a href="/a">A</a></nav>
+          <nav aria-labelledby="footer-nav-h"><h2 id="footer-nav-h">Footer links</h2><a href="/b">B</a></nav>
+          <main id="m1">Primary content</main>
+          <main hidden>Hidden template main</main>
+        </body></html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
 
 if __name__ == "__main__":
     unittest.main()
