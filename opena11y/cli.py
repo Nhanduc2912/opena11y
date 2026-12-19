@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import time
 from pathlib import Path
 from typing import Sequence
 
 from opena11y import __version__
 from opena11y.config import load_config
 from opena11y.fixer import fix_path, interactive_fix, preview_fixes
-from opena11y.models import Severity
+from opena11y.models import AuditSummary, Severity
 from opena11y.reporters import (
     format_fix_diff_html,
     format_html,
@@ -19,7 +20,7 @@ from opena11y.reporters import (
     format_text,
 )
 from opena11y.rules import RULES_REGISTRY
-from opena11y.scanner import scan_path
+from opena11y.scanner import scan_path, watch_path
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -77,6 +78,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also scan .jsx, .tsx, and .vue template files when scanning a directory.",
     )
+    scan_cmd.add_argument(
+        "-w",
+        "--watch",
+        action="store_true",
+        help="Watch target HTML/template/CSS files and re-scan on changes.",
+    )
+    scan_cmd.add_argument(
+        "--interval",
+        type=float,
+        default=1.0,
+        help="Polling interval in seconds for --watch mode (default: 1.0).",
+    )
 
     fix_cmd = subparsers.add_parser("fix", help="Preview or apply safe accessibility auto-fixes.")
     fix_cmd.add_argument("target", type=Path, help="HTML file or directory to fix.")
@@ -113,6 +126,18 @@ def _emit_output(rendered: str, output_path: Path | None) -> None:
         print(rendered)
 
 
+def _render_scan_report(summary: AuditSummary, fmt: str) -> str:
+    if fmt == "json":
+        return format_json(summary)
+    if fmt == "md":
+        return format_markdown(summary)
+    if fmt == "sarif":
+        return format_sarif(summary)
+    if fmt == "html":
+        return format_html(summary)
+    return format_text(summary)
+
+
 def _should_fail(counts: dict[str, int], threshold: str) -> bool:
     if threshold == "none":
         return False
@@ -132,6 +157,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "scan":
+        if args.watch:
+            def _on_watch_result(summary: AuditSummary, changed: list[Path]) -> None:
+                stamp = time.strftime("%H:%M:%S")
+                if changed:
+                    names = ", ".join(p.name for p in changed[:3])
+                    extra = f" (+{len(changed) - 3} more)" if len(changed) > 3 else ""
+                    print(f"\n[{stamp}] Change detected ({names}{extra}); re-scanning...")
+                else:
+                    print(f"[{stamp}] Watching {args.target} (Ctrl+C to stop)...")
+                rendered = _render_scan_report(summary, args.format)
+                _emit_output(rendered, args.output)
+                if args.output is not None:
+                    print(f"[{stamp}] Updated {args.output} (Issues: {summary.total_issues}, Avg Score: {summary.average_score}/100)")
+
+            try:
+                watch_path(
+                    args.target,
+                    config_path=args.config,
+                    disabled_rules=set(args.disable_rule),
+                    ignore_patterns=tuple(args.ignore),
+                    include_templates=True if args.templates else None,
+                    interval=args.interval,
+                    on_result=_on_watch_result,
+                )
+            except (FileNotFoundError, ValueError) as exc:
+                print(f"Error: {exc}")
+                return 2
+            except KeyboardInterrupt:
+                pass
+            print("\nStopped watch mode.")
+            return 0
+
         try:
             cfg = load_config(args.target, config_path=args.config)
             summary = scan_path(
@@ -144,16 +201,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (FileNotFoundError, ValueError) as exc:
             print(f"Error: {exc}")
             return 2
-        if args.format == "json":
-            rendered = format_json(summary)
-        elif args.format == "md":
-            rendered = format_markdown(summary)
-        elif args.format == "sarif":
-            rendered = format_sarif(summary)
-        elif args.format == "html":
-            rendered = format_html(summary)
-        else:
-            rendered = format_text(summary)
+        rendered = _render_scan_report(summary, args.format)
         _emit_output(rendered, args.output)
         threshold = args.fail_on or cfg.fail_on or "serious"
         return 1 if _should_fail(summary.counts_by_severity, threshold) else 0

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from opena11y.cli import main
 
@@ -61,6 +62,18 @@ class CliTests(unittest.TestCase):
             self.assertEqual(code_html, 0)
             self.assertTrue(html_out.exists())
             self.assertIn("OpenA11y Auto-Fix Diff Preview", html_out.read_text(encoding="utf-8"))
+
+    def test_scan_watch_mode_initial_scan_and_interrupt(self) -> None:
+        with patch("opena11y.scanner.time.sleep", side_effect=KeyboardInterrupt):
+            code, out = self._run("scan", str(EXAMPLES_DIR / "good_page.html"), "--watch", "--interval", "0.1")
+        self.assertEqual(code, 0)
+        self.assertIn("Watching", out)
+        self.assertIn("Score: 100/100", out)
+        self.assertIn("Stopped watch mode.", out)
+
+        code_bad, out_bad = self._run("scan", str(EXAMPLES_DIR / "good_page.html"), "--watch", "--interval", "0")
+        self.assertEqual(code_bad, 2)
+        self.assertIn("Error:", out_bad)
 
 
 if __name__ == "__main__":

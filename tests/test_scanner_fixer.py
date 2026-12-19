@@ -8,8 +8,9 @@ import unittest
 from pathlib import Path
 
 from opena11y.fixer import fix_path, interactive_fix, preview_fixes
+from opena11y.models import AuditSummary
 from opena11y.reporters import format_json, format_markdown, format_text
-from opena11y.scanner import scan_path
+from opena11y.scanner import scan_path, watch_path
 
 
 class ScannerAndFixerTests(unittest.TestCase):
@@ -89,6 +90,49 @@ class ScannerAndFixerTests(unittest.TestCase):
         self.assertIn('lang="en"', second.read_text(encoding="utf-8"))
         self.assertTrue(any("[Skipped]" in line for line in logs))
         self.assertTrue(any("[Applied]" in line for line in logs))
+
+    def test_watch_path_detects_html_and_css_changes(self) -> None:
+        css_file = self.root / "styles.css"
+        css_file.write_text(".text { color: #111111; background-color: #ffffff; }", encoding="utf-8")
+        self.sample.write_text(
+            "<html lang='en'><head><title>Watch</title><link rel='stylesheet' href='styles.css'></head>"
+            "<body><main><p class='text'>Hello</p></main></body></html>",
+            encoding="utf-8",
+        )
+        events: list[tuple[int, list[str]]] = []
+        poll_step = {"count": 0}
+
+        def _fake_sleep(_interval: float) -> None:
+            poll_step["count"] += 1
+            if poll_step["count"] == 1:
+                # Poll 1: no changes -> should not trigger a rescan
+                return
+            if poll_step["count"] == 2:
+                # Poll 2: edit CSS to introduce contrast failure
+                css_file.write_text(".text { color: #aaaaaa; background-color: #ffffff; }", encoding="utf-8")
+                return
+            if poll_step["count"] == 3:
+                # Poll 3: add a new HTML file
+                (self.root / "extra.html").write_text(
+                    "<html><head><title>Extra</title></head><body><main>Hi</main></body></html>",
+                    encoding="utf-8",
+                )
+                return
+
+        scans = watch_path(
+            self.root,
+            interval=0.1,
+            max_cycles=3,
+            sleep_fn=_fake_sleep,
+            on_result=lambda summary, changed: events.append((summary.total_issues, [p.name for p in changed])),
+        )
+        self.assertEqual(scans, 3)
+        self.assertEqual(events[0], (0, []))
+        self.assertEqual(events[1], (1, ["styles.css"]))
+        self.assertEqual(events[2], (2, ["extra.html"]))
+
+        with self.assertRaises(ValueError):
+            watch_path(self.root, interval=0)
 
 
 if __name__ == "__main__":

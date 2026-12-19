@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
+from typing import Callable
 
-from opena11y.config import OpenA11yConfig, load_config, should_ignore
+from opena11y.config import CONFIG_FILENAME, IGNORE_FILENAME, OpenA11yConfig, load_config, should_ignore
 from opena11y.models import AuditSummary, FileReport, Severity
 from opena11y.parser import parse_html
 from opena11y.rules import run_rules
@@ -12,6 +14,7 @@ from opena11y.templates import COMPONENT_ONLY_SKIP_RULES, TEMPLATE_EXTENSIONS, e
 
 
 HTML_EXTENSIONS = frozenset({".html", ".htm"})
+WATCH_EXTRA_EXTENSIONS = frozenset({".css"})
 SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "dist", "build", "__pycache__"})
 
 
@@ -116,3 +119,140 @@ def scan_path(
         average_score=avg_score,
         counts_by_severity=counts,
     )
+
+
+def collect_watch_snapshot(
+    target: Path,
+    config: OpenA11yConfig | None = None,
+    config_path: Path | None = None,
+    ignore_patterns: tuple[str, ...] = (),
+    include_templates: bool | None = None,
+) -> dict[Path, tuple[int, int]]:
+    """Collect (mtime_ns, size) for target files, local CSS files, and config files."""
+    target = Path(target)
+    if not target.exists():
+        raise FileNotFoundError(f"Path not found: {target}")
+    resolved_cfg = config if config is not None else load_config(target, config_path=config_path)
+    merged_ignores = resolved_cfg.ignore_patterns + tuple(ignore_patterns)
+    base_dir = resolved_cfg.base_dir or (target if target.is_dir() else target.parent)
+    scan_templates = resolved_cfg.include_templates if include_templates is None else include_templates
+
+    watched_exts = set(HTML_EXTENSIONS | WATCH_EXTRA_EXTENSIONS)
+    if scan_templates:
+        watched_exts.update(TEMPLATE_EXTENSIONS)
+
+    candidates: list[Path] = []
+    if target.is_file():
+        candidates.append(target)
+        # Include local CSS files under the parent directory so stylesheet edits trigger rescans.
+        for css_file in sorted(target.parent.rglob("*.css")):
+            if any(part in SKIP_DIRS for part in css_file.parts):
+                continue
+            if not should_ignore(css_file, base_dir, merged_ignores):
+                candidates.append(css_file)
+    else:
+        candidates.extend(
+            collect_html_files(
+                target,
+                ignore_patterns=merged_ignores,
+                base_dir=base_dir,
+                extensions=frozenset(watched_exts),
+                include_templates=scan_templates,
+            )
+        )
+
+    for special in (
+        config_path,
+        base_dir / CONFIG_FILENAME,
+        base_dir / IGNORE_FILENAME,
+    ):
+        if special is not None and special.is_file():
+            candidates.append(special)
+
+    snapshot: dict[Path, tuple[int, int]] = {}
+    for path in candidates:
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        snapshot[path.resolve()] = (st.st_mtime_ns, st.st_size)
+    return snapshot
+
+
+def watch_path(
+    target: Path,
+    *,
+    config_path: Path | None = None,
+    disabled_rules: set[str] | None = None,
+    ignore_patterns: tuple[str, ...] = (),
+    include_templates: bool | None = None,
+    interval: float = 1.0,
+    on_result: Callable[[AuditSummary, list[Path]], None] | None = None,
+    max_cycles: int | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> int:
+    """Continuously watch target files and re-scan whenever changes are detected."""
+    if interval <= 0:
+        raise ValueError("Watch interval must be greater than 0 seconds.")
+    target = Path(target)
+    if not target.exists():
+        raise FileNotFoundError(f"Path not found: {target}")
+    sleep = sleep_fn or time.sleep
+
+    def _run_once() -> tuple[OpenA11yConfig, AuditSummary]:
+        cfg = load_config(target, config_path=config_path)
+        summary = scan_path(
+            target,
+            config=cfg,
+            disabled_rules=disabled_rules,
+            ignore_patterns=ignore_patterns,
+            include_templates=include_templates,
+        )
+        return cfg, summary
+
+    cfg, summary = _run_once()
+    prev_snapshot = collect_watch_snapshot(
+        target,
+        config=cfg,
+        config_path=config_path,
+        ignore_patterns=ignore_patterns,
+        include_templates=include_templates,
+    )
+    scan_count = 1
+    if on_result is not None:
+        on_result(summary, [])
+
+    cycles = 0
+    while max_cycles is None or cycles < max_cycles:
+        try:
+            sleep(interval)
+        except KeyboardInterrupt:
+            break
+        cycles += 1
+        curr_snapshot = collect_watch_snapshot(
+            target,
+            config=cfg,
+            config_path=config_path,
+            ignore_patterns=ignore_patterns,
+            include_templates=include_templates,
+        )
+        changed = sorted(
+            path
+            for path in (set(prev_snapshot) | set(curr_snapshot))
+            if prev_snapshot.get(path) != curr_snapshot.get(path)
+        )
+        if not changed:
+            continue
+        cfg, summary = _run_once()
+        prev_snapshot = collect_watch_snapshot(
+            target,
+            config=cfg,
+            config_path=config_path,
+            ignore_patterns=ignore_patterns,
+            include_templates=include_templates,
+        )
+        scan_count += 1
+        if on_result is not None:
+            on_result(summary, changed)
+
+    return scan_count
