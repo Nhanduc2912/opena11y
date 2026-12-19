@@ -27,7 +27,7 @@
 - [x] Multi-file CSS stylesheet resolution (`<link rel="stylesheet">` and `@import`)
 - [x] Interactive terminal (`--interactive`) & HTML diff preview (`--format html`) for auto-fixes
 
-## Phase 5: Future Community Milestones
-- [ ] CSS custom property (`var(--token)`) resolution across stylesheets
-- [ ] ARIA landmark nesting & duplicate landmark label validation
-- [ ] Optional watch mode for local development feedback
+## Phase 5: Design Tokens, Landmark Validation & Watch Mode (Complete)
+- [x] CSS custom property (`var(--token)`) resolution across stylesheets
+- [x] ARIA landmark nesting & duplicate landmark label validation
+- [x] Optional watch mode for local development feedback

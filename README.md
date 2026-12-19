@@ -5,10 +5,11 @@
 Many community websites, open-source docs, and educational portals miss basic accessibility requirements (missing `alt` text, unlabeled form inputs, skipped headings, disabled zoom, low contrast, missing ARIA attributes, or missing `lang` attributes). OpenA11y runs in milliseconds with Python's standard library—no headless browser required—to catch issues early, explain *why* they matter, and help fix them.
 
 ## Features
-- **20 WCAG 2.1/2.2 Rules**:
-  - Document & Navigation: `html-lang`, `page-title`, `landmark-main`, `heading-order`, `skip-link`, `meta-viewport-zoom`, `duplicate-id`, `tabindex-positive`.
+- **22 WCAG 2.1/2.2 Rules**:
+  - Document & Navigation: `html-lang`, `page-title`, `landmark-main`, `landmark-nesting`, `landmark-unique`, `heading-order`, `skip-link`, `meta-viewport-zoom`, `duplicate-id`, `tabindex-positive`.
   - Media, Forms & Tables: `img-alt`, `form-label`, `link-name`, `button-name`, `iframe-title`, `media-captions`, `table-headers`.
-  - ARIA, Contrast & WCAG 2.2 CSS: `aria-valid-attr`, `aria-required-attr`, `color-contrast`, `target-size`, `focus-appearance` (supports hex, `rgb()`/`rgba()`, `hsl()`/`hsla()`, CSS named colors, alpha compositing, inline styles, `<style>` rules, and local `<link rel="stylesheet">` / `@import` files).
+  - ARIA, Contrast & WCAG 2.2 CSS: `aria-valid-attr`, `aria-required-attr`, `color-contrast`, `target-size`, `focus-appearance` (supports hex, `rgb()`/`rgba()`, `hsl()`/`hsla()`, CSS named colors, alpha compositing, CSS custom properties `var(--token)` with fallbacks, inline styles, `<style>` rules, and local `<link rel="stylesheet">` / `@import` files).
+- **Watch Mode**: Re-scan HTML, templates, and CSS files automatically during local development with `--watch`.
 - **Actionable Reports**: Output in `text`, `json`, `md` (Markdown), `sarif` (SARIF v2.1.0 for GitHub Code Scanning), or self-contained `html` with `--output`.
 - **Framework Template Support**: Scan `.jsx`, `.tsx`, and `.vue` components directly or across directories via `--templates`.
 - **Project Configuration**: Customize rules, thresholds, and exclusions using `.opena11y.json` and `.opena11yignore`.
@@ -19,6 +20,9 @@ Many community websites, open-source docs, and educational portals miss basic ac
 ```bash
 # Scan a directory or HTML file
 python -m opena11y scan examples/
+
+# Watch a project directory for HTML, template, and CSS changes
+python -m opena11y scan src/ --templates --watch
 
 # Include JSX, TSX, and Vue templates and write a visual HTML report
 python -m opena11y scan src/ --templates --format html --output a11y-report.html
