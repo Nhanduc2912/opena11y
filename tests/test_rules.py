@@ -351,6 +351,49 @@ class RuleEngineTests(unittest.TestCase):
         </body></html>"""
         self.assertEqual(self._rule_ids(good_html), [])
 
+    def test_autocomplete_meta_refresh_autoplay_and_svg_img_alt(self) -> None:
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>WCAG Rules</title>
+          <meta http-equiv="refresh" content="10;url=/next">
+        </head>
+        <body>
+          <main>
+            <input type="text" aria-label="Phone" autocomplete="phone">
+            <input type="text" aria-label="Name" autocomplete="home name">
+            <audio autoplay src="bg.mp3"></audio>
+            <video autoplay muted><track kind="captions" src="c.vtt" srclang="en"></video>
+            <svg role="img" viewBox="0 0 10 10"></svg>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(
+            self._rule_ids(bad_html),
+            ["meta-refresh", "autocomplete-valid", "autocomplete-valid", "media-autoplay", "svg-img-alt"],
+        )
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>WCAG Rules Pass</title>
+          <meta http-equiv="refresh" content="0;url=/next">
+        </head>
+        <body>
+          <main>
+            <input type="email" aria-label="Work email" autocomplete="section-primary shipping work email">
+            <input type="text" aria-label="Passkey" autocomplete="username webauthn">
+            <video autoplay muted><track kind="captions" src="c.vtt" srclang="en"></video>
+            <svg role="img" viewBox="0 0 10 10"><title>Community Star</title></svg>
+            <svg aria-hidden="true" viewBox="0 0 10 10"></svg>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
+        svg_only_title = '<html lang="en"><head></head><body><main><svg role="img"><title>Icon</title></svg></main></body></html>'
+        self.assertEqual(self._rule_ids(svg_only_title), ["page-title"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -115,6 +115,27 @@ ARIA_IDREF_ATTRS: frozenset[str] = frozenset({
     "aria-owns",
 })
 
+VALID_AUTOCOMPLETE_FIELDS: frozenset[str] = frozenset({
+    "name", "honorific-prefix", "given-name", "additional-name", "family-name",
+    "honorific-suffix", "nickname", "email", "username", "new-password",
+    "current-password", "one-time-code", "organization-title", "organization",
+    "street-address", "address-line1", "address-line2", "address-line3",
+    "address-level4", "address-level3", "address-level2", "address-level1",
+    "country", "country-name", "postal-code", "cc-name", "cc-given-name",
+    "cc-additional-name", "cc-family-name", "cc-number", "cc-exp",
+    "cc-exp-month", "cc-exp-year", "cc-csc", "cc-type",
+    "transaction-currency", "transaction-amount", "language", "bday",
+    "bday-day", "bday-month", "bday-year", "sex", "tel", "tel-country-code",
+    "tel-national", "tel-area-code", "tel-local", "tel-local-prefix",
+    "tel-local-suffix", "tel-extension", "impp", "url", "photo", "webauthn",
+})
+
+_AUTOCOMPLETE_CONTACT_MODIFIERS: frozenset[str] = frozenset({"home", "work", "mobile", "fax", "pager"})
+_AUTOCOMPLETE_CONTACT_FIELDS: frozenset[str] = frozenset({
+    "tel", "tel-country-code", "tel-national", "tel-area-code", "tel-local",
+    "tel-local-prefix", "tel-local-suffix", "tel-extension", "email", "impp",
+})
+
 RULES_REGISTRY: dict[str, RuleInfo] = {
     "html-lang": RuleInfo(
         rule_id="html-lang",
@@ -308,6 +329,38 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="When a page has multiple landmarks with the same role (e.g., two <nav> regions), screen-reader users need distinct labels.",
         suggestion="Ensure there is at most one <main> and give multiple landmarks of the same role distinct aria-label values.",
     ),
+    "autocomplete-valid": RuleInfo(
+        rule_id="autocomplete-valid",
+        title="Form autocomplete attribute values must be valid",
+        wcag="1.3.5 (Level AA)",
+        severity=Severity.MODERATE,
+        description="Invalid autocomplete tokens prevent browsers and assistive tools from identifying input purpose.",
+        suggestion="Use standard HTML autocomplete tokens (e.g., email, given-name, tel, current-password, or off).",
+    ),
+    "meta-refresh": RuleInfo(
+        rule_id="meta-refresh",
+        title="Avoid timed meta refresh redirects or reloads",
+        wcag="2.2.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Timed <meta http-equiv=\"refresh\"> reloads or redirects disorient screen-reader and keyboard users without warning.",
+        suggestion="Remove timed meta refresh tags or use server-side HTTP redirects instead.",
+    ),
+    "media-autoplay": RuleInfo(
+        rule_id="media-autoplay",
+        title="Auto-playing audio or unmuted video must be muted",
+        wcag="1.4.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Audio that starts playing automatically interferes with screen-reader speech output.",
+        suggestion="Remove autoplay or add the muted attribute (or provide explicit playback controls).",
+    ),
+    "svg-img-alt": RuleInfo(
+        rule_id="svg-img-alt",
+        title="Inline <svg role=\"img\"> elements must have an accessible name",
+        wcag="1.1.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="SVGs exposed as images without a <title>, aria-label, or aria-labelledby cannot be understood by assistive technology.",
+        suggestion="Add a child <title>...</title> element, aria-label, or aria-labelledby on <svg role=\"img\">.",
+    ),
 }
 
 
@@ -350,11 +403,20 @@ def check_html_lang(root: HtmlNode, file_path: str, lines: list[str]) -> list[Is
     return issues
 
 
+def _has_ancestor_tag(node: HtmlNode, tag_name: str) -> bool:
+    curr = node.parent
+    while curr is not None:
+        if curr.tag == tag_name:
+            return True
+        curr = curr.parent
+    return False
+
+
 def check_page_title(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     html_nodes = [n for n in root.walk() if n.tag == "html"]
     if not html_nodes:
         return []
-    titles = [n for n in root.walk() if n.tag == "title"]
+    titles = [n for n in root.walk() if n.tag == "title" and not _has_ancestor_tag(n, "svg")]
     if not titles:
         node = html_nodes[0]
         return [_make_issue("page-title", "Document is missing a <title> element.", file_path, node.line, node.column, lines)]
@@ -476,6 +538,130 @@ def check_meta_viewport_zoom(root: HtmlNode, file_path: str, lines: list[str]) -
             content = (node.attr("content") or "").lower().replace(" ", "")
             if "user-scalable=no" in content or "user-scalable=0" in content or "maximum-scale=1" in content:
                 issues.append(_make_issue("meta-viewport-zoom", "Viewport meta tag disables or restricts user zooming.", file_path, node.line, node.column, lines))
+    return issues
+
+
+def check_meta_refresh(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "meta":
+            continue
+        if (node.attr("http-equiv") or "").strip().lower() != "refresh":
+            continue
+        content = (node.attr("content") or "").strip()
+        delay_part = content.split(";", 1)[0].strip()
+        try:
+            delay = float(delay_part)
+        except ValueError:
+            continue
+        if delay > 0:
+            issues.append(_make_issue(
+                "meta-refresh",
+                f"<meta http-equiv=\"refresh\"> uses a {delay:g}s timed reload/redirect.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_media_autoplay(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag not in {"audio", "video"} or _is_hidden_node(node):
+            continue
+        if node.has_attr("autoplay") and not node.has_attr("muted"):
+            issues.append(_make_issue(
+                "media-autoplay",
+                f"<{node.tag} autoplay> plays audio automatically without muted attribute.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_svg_img_alt(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "svg" or _is_hidden_node(node):
+            continue
+        role_tokens = (node.attr("role") or "").strip().lower().split()
+        if "img" not in role_tokens:
+            continue
+        has_attr_name = bool(
+            (node.attr("aria-label") or "").strip()
+            or (node.attr("aria-labelledby") or "").strip()
+            or (node.attr("title") or "").strip()
+        )
+        has_title_child = any(child.tag == "title" and child.full_text() for child in node.children)
+        if not has_attr_name and not has_title_child:
+            issues.append(_make_issue(
+                "svg-img-alt",
+                '<svg role="img"> is missing an accessible name (<title>, aria-label, or aria-labelledby).',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def _is_valid_autocomplete_value(raw_value: str) -> bool:
+    cleaned = raw_value.strip().lower()
+    if cleaned == "dynamic":
+        return True
+    tokens = cleaned.split()
+    if not tokens:
+        return False
+    if tokens in (["off"], ["on"]):
+        return True
+    if tokens[-1] == "webauthn":
+        if len(tokens) == 1:
+            return True
+        tokens = tokens[:-1]
+
+    idx = 0
+    if idx < len(tokens) and tokens[idx].startswith("section-") and len(tokens[idx]) > len("section-"):
+        idx += 1
+    if idx < len(tokens) and tokens[idx] in {"shipping", "billing"}:
+        idx += 1
+    contact_mod: str | None = None
+    if idx < len(tokens) and tokens[idx] in _AUTOCOMPLETE_CONTACT_MODIFIERS:
+        contact_mod = tokens[idx]
+        idx += 1
+
+    if idx != len(tokens) - 1:
+        return False
+    field = tokens[idx]
+    if field not in VALID_AUTOCOMPLETE_FIELDS:
+        return False
+    if contact_mod is not None and field not in _AUTOCOMPLETE_CONTACT_FIELDS:
+        return False
+    return True
+
+
+def check_autocomplete_valid(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag not in {"input", "select", "textarea"} or _is_hidden_node(node):
+            continue
+        if node.tag == "input" and (node.attr("type") or "text").strip().lower() == "hidden":
+            continue
+        if not node.has_attr("autocomplete"):
+            continue
+        raw_val = node.attr("autocomplete") or ""
+        if not _is_valid_autocomplete_value(raw_val):
+            issues.append(_make_issue(
+                "autocomplete-valid",
+                f"Invalid autocomplete='{raw_val.strip()}' on <{node.tag}>.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
     return issues
 
 
@@ -1342,9 +1528,13 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "landmark-nesting": check_landmark_nesting,
     "landmark-unique": check_landmark_unique,
     "meta-viewport-zoom": check_meta_viewport_zoom,
+    "meta-refresh": check_meta_refresh,
     "duplicate-id": check_duplicate_id,
     "iframe-title": check_iframe_title,
     "media-captions": check_media_captions,
+    "media-autoplay": check_media_autoplay,
+    "svg-img-alt": check_svg_img_alt,
+    "autocomplete-valid": check_autocomplete_valid,
     "table-headers": check_table_headers,
     "aria-valid-attr": check_aria_valid_attr,
     "aria-required-attr": check_aria_required_attr,
