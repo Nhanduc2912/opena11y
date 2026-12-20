@@ -124,6 +124,33 @@ class TemplateAdapterTests(unittest.TestCase):
             ["focus-appearance", "target-size"],
         )
 
+    def test_jsx_autocomplete_and_vue_role_bindings(self) -> None:
+        tsx = self.root / "Signup.tsx"
+        tsx.write_text(
+            "export function Signup() {\n"
+            "  return (\n"
+            "    <form>\n"
+            "      <label htmlFor=\"phone\">Phone</label>\n"
+            "      <input id=\"phone\" type=\"tel\" autoComplete=\"phone\" />\n"
+            "      <video autoPlay muted><track kind=\"captions\" src=\"/c.vtt\" srcLang=\"en\" /></video>\n"
+            "    </form>\n"
+            "  );\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tsx_report = scan_file(tsx)
+        self.assertEqual([i.rule_id for i in tsx_report.issues], ["autocomplete-valid"])
+
+        vue = self.root / "Badge.vue"
+        vue.write_text(
+            "<template>\n"
+            "  <div :role=\"'widget'\">Bad role</div>\n"
+            "</template>\n",
+            encoding="utf-8",
+        )
+        vue_report = scan_file(vue)
+        self.assertEqual([i.rule_id for i in vue_report.issues], ["aria-valid-role"])
+
 
 if __name__ == "__main__":
     unittest.main()

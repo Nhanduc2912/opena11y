@@ -11,7 +11,8 @@ from opena11y.models import FileFixPreview, FixChange
 from opena11y.scanner import collect_html_files
 
 
-_HTML_NO_LANG_RE = re.compile(r"<html(?![^>]*\blang\s*=)([^>]*)>", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<html([^>]*)>", re.IGNORECASE)
+_LANG_ATTR_RE = re.compile(r"\blang\s*=\s*(['\"])(.*?)\1", re.IGNORECASE | re.DOTALL)
 _IMG_NO_ALT_RE = re.compile(r"<img(?![^>]*\balt\s*=)([^>]*?)(/?)>", re.IGNORECASE)
 _VIEWPORT_META_RE = re.compile(
     r"<meta\b([^>]*\bname\s*=\s*(['\"])viewport\2[^>]*)>",
@@ -38,17 +39,31 @@ def fix_html_text(html_text: str, file_path: str, default_lang: str = "en") -> t
     changes: list[FixChange] = []
     updated = html_text
 
-    def _add_lang(match: re.Match[str]) -> str:
+    def _fix_html_lang(match: re.Match[str]) -> str:
+        attrs = match.group(1)
         line = updated[: match.start()].count("\n") + 1
-        changes.append(FixChange(
-            file_path=file_path,
-            rule_id="html-lang",
-            line=line,
-            description=f'Added lang="{default_lang}" to <html>.',
-        ))
-        return f'<html lang="{default_lang}"{match.group(1)}>'
+        lang_match = _LANG_ATTR_RE.search(attrs)
+        if lang_match is None:
+            changes.append(FixChange(
+                file_path=file_path,
+                rule_id="html-lang",
+                line=line,
+                description=f'Added lang="{default_lang}" to <html>.',
+            ))
+            return f'<html lang="{default_lang}"{attrs}>'
+        if not lang_match.group(2).strip():
+            quote = lang_match.group(1)
+            new_attrs = attrs[: lang_match.start(2)] + default_lang + attrs[lang_match.end(2) :]
+            changes.append(FixChange(
+                file_path=file_path,
+                rule_id="html-lang",
+                line=line,
+                description=f'Updated empty lang={quote}{quote} to lang="{default_lang}" on <html>.',
+            ))
+            return f"<html{new_attrs}>"
+        return match.group(0)
 
-    updated = _HTML_NO_LANG_RE.sub(_add_lang, updated, count=1)
+    updated = _HTML_TAG_RE.sub(_fix_html_lang, updated, count=1)
 
     def _fix_viewport(match: re.Match[str]) -> str:
         attrs = match.group(1)

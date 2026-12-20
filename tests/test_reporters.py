@@ -76,6 +76,9 @@ class ReporterTests(unittest.TestCase):
         html_report = format_html(self._sample_summary())
         self.assertIn("<!DOCTYPE html>", html_report)
         self.assertIn("OpenA11y Accessibility Report", html_report)
+        self.assertIn("Issues by Rule", html_report)
+        self.assertIn('data-filter="critical"', html_report)
+        self.assertIn('href="#report-main"', html_report)
         # Ensure HTML snippets are escaped, not raw tags
         self.assertIn("&lt;img src=&quot;banner.png&quot;&gt;", html_report)
 

@@ -20,6 +20,14 @@ _JSX_ATTR_MAP = {
     "tabindex": "tabindex",
     "readonly": "readonly",
     "arialabel": "aria-label",
+    "autocomplete": "autocomplete",
+    "srclang": "srclang",
+    "httpequiv": "http-equiv",
+    "charset": "charset",
+    "crossorigin": "crossorigin",
+    "usemap": "usemap",
+    "autoplay": "autoplay",
+    "muted": "muted",
 }
 
 _VUE_TEMPLATE_OPEN_RE = re.compile(r"<template(?:\s[^>]*)?>", re.IGNORECASE)
@@ -76,7 +84,10 @@ def _extract_vue_template(source: str) -> str:
     def _replace_bind(match: re.Match[str]) -> str:
         attr_name = match.group(1).lower()
         val = match.group(3).strip()
-        if attr_name in {"alt", "title", "aria-label", "aria-labelledby", "aria-describedby", "for", "href", "src"}:
+        if attr_name in {
+            "alt", "title", "aria-label", "aria-labelledby", "aria-describedby",
+            "for", "href", "src", "role", "autocomplete", "type",
+        }:
             # Preserve string literal if quoted inside binding, otherwise mark dynamic
             if (val.startswith("'") and val.endswith("'")) or (val.startswith('"') and val.endswith('"')):
                 literal = val[1:-1].replace('"', "&quot;")

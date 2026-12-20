@@ -65,6 +65,18 @@ class ScannerAndFixerTests(unittest.TestCase):
         self.assertEqual(changes[0].rule_id, "meta-viewport-zoom")
         self.assertEqual(scan_path(vp).total_issues, 0)
 
+    def test_fixer_repairs_empty_html_lang(self) -> None:
+        empty_lang = self.root / "empty-lang.html"
+        empty_lang.write_text(
+            '<html lang=""><head><title>Empty Lang</title></head><body><main>Hi</main></body></html>',
+            encoding="utf-8",
+        )
+        changes = fix_path(empty_lang, apply=True, default_lang="es")
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0].rule_id, "html-lang")
+        self.assertIn('<html lang="es">', empty_lang.read_text(encoding="utf-8"))
+        self.assertEqual(scan_path(empty_lang).total_issues, 0)
+
     def test_preview_fixes_and_interactive_fix(self) -> None:
         second = self.root / "second.html"
         second.write_text(
