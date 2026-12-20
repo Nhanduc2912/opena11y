@@ -82,6 +82,39 @@ ROLE_REQUIRED_ARIA: dict[str, tuple[str, ...]] = {
 
 VALID_TH_SCOPES: frozenset[str] = frozenset({"col", "row", "colgroup", "rowgroup"})
 
+VALID_ARIA_ROLES: frozenset[str] = frozenset({
+    "alert", "alertdialog", "application", "article", "associationlist",
+    "associationlistitemkey", "associationlistitemvalue", "banner", "blockquote",
+    "button", "caption", "cell", "checkbox", "code", "columnheader", "combobox",
+    "comment", "complementary", "contentinfo", "definition", "deletion", "dialog",
+    "directory", "document", "emphasis", "feed", "figure", "form", "generic",
+    "grid", "gridcell", "group", "heading", "img", "insertion", "link", "list",
+    "listbox", "listitem", "log", "main", "mark", "marquee", "math", "menu",
+    "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "meter",
+    "navigation", "none", "note", "option", "paragraph", "presentation",
+    "progressbar", "radio", "radiogroup", "region", "row", "rowgroup",
+    "rowheader", "scrollbar", "search", "searchbox", "separator", "slider",
+    "spinbutton", "status", "strong", "subscript", "suggestion", "superscript",
+    "switch", "tab", "table", "tablist", "tabpanel", "term", "textbox", "time",
+    "timer", "toolbar", "tooltip", "tree", "treegrid", "treeitem",
+})
+
+ABSTRACT_ARIA_ROLES: frozenset[str] = frozenset({
+    "command", "composite", "input", "landmark", "range", "roletype",
+    "section", "sectionhead", "select", "structure", "widget", "window",
+})
+
+ARIA_IDREF_ATTRS: frozenset[str] = frozenset({
+    "aria-activedescendant",
+    "aria-controls",
+    "aria-describedby",
+    "aria-details",
+    "aria-errormessage",
+    "aria-flowto",
+    "aria-labelledby",
+    "aria-owns",
+})
+
 RULES_REGISTRY: dict[str, RuleInfo] = {
     "html-lang": RuleInfo(
         rule_id="html-lang",
@@ -202,6 +235,22 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         severity=Severity.CRITICAL,
         description="Interactive ARIA roles require specific state/value attributes (e.g., aria-checked on role=\"switch\").",
         suggestion="Add the required ARIA attributes for the element's declared role.",
+    ),
+    "aria-valid-role": RuleInfo(
+        rule_id="aria-valid-role",
+        title="ARIA role values must be valid concrete WAI-ARIA roles",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Unknown or abstract ARIA role values are ignored by assistive technologies.",
+        suggestion="Use a valid concrete WAI-ARIA role (such as button, dialog, navigation, or status).",
+    ),
+    "aria-reference-exists": RuleInfo(
+        rule_id="aria-reference-exists",
+        title="ARIA ID reference attributes must point to existing elements",
+        wcag="1.3.1 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Dangling references in aria-labelledby, aria-describedby, or aria-controls break accessible names and relationships.",
+        suggestion="Ensure every referenced ID exists on an element in the document.",
     ),
     "skip-link": RuleInfo(
         rule_id="skip-link",
@@ -582,6 +631,77 @@ def check_aria_required_attr(root: HtmlNode, file_path: str, lines: list[str]) -
                 node.column,
                 lines,
             ))
+    return issues
+
+
+def check_aria_valid_role(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if not node.has_attr("role"):
+            continue
+        raw_role = (node.attr("role") or "").strip().lower()
+        if not raw_role:
+            issues.append(_make_issue(
+                "aria-valid-role",
+                f"Element <{node.tag}> has an empty role attribute.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+            continue
+        for token in raw_role.split():
+            if token == "dynamic":
+                continue
+            if token in ABSTRACT_ARIA_ROLES:
+                issues.append(_make_issue(
+                    "aria-valid-role",
+                    f"Abstract ARIA role '{token}' on <{node.tag}> must not be used directly in markup.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+            elif token not in VALID_ARIA_ROLES:
+                issues.append(_make_issue(
+                    "aria-valid-role",
+                    f"Unknown or invalid ARIA role '{token}' on <{node.tag}>.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+    return issues
+
+
+def check_aria_reference_exists(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    all_ids = {(n.attr("id") or "").strip() for n in root.walk() if (n.attr("id") or "").strip()}
+    issues: list[Issue] = []
+    for node in root.walk():
+        for attr_name in sorted(ARIA_IDREF_ATTRS):
+            if not node.has_attr(attr_name):
+                continue
+            raw_val = (node.attr(attr_name) or "").strip()
+            if not raw_val:
+                issues.append(_make_issue(
+                    "aria-reference-exists",
+                    f"ARIA attribute {attr_name} on <{node.tag}> is empty; provide a valid target id.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+                continue
+            missing = [tok for tok in raw_val.split() if tok != "dynamic" and tok not in all_ids]
+            if missing:
+                issues.append(_make_issue(
+                    "aria-reference-exists",
+                    f"ARIA attribute {attr_name} on <{node.tag}> references missing id(s): {', '.join(missing)}.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
     return issues
 
 
@@ -1228,6 +1348,8 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "table-headers": check_table_headers,
     "aria-valid-attr": check_aria_valid_attr,
     "aria-required-attr": check_aria_required_attr,
+    "aria-valid-role": check_aria_valid_role,
+    "aria-reference-exists": check_aria_reference_exists,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,

@@ -122,6 +122,31 @@ class RuleEngineTests(unittest.TestCase):
         </main></body></html>"""
         self.assertEqual(self._rule_ids(good_html), [])
 
+    def test_aria_valid_role_and_reference_exists(self) -> None:
+        bad_html = """<html lang="en"><head><title>ARIA Refs</title></head><body><main>
+          <div role="widget">Abstract role</div>
+          <div role="btn">Typo role</div>
+          <div role="">Empty role</div>
+          <input type="text" aria-labelledby="missing-lbl" aria-describedby="help-1 missing-help">
+          <span id="help-1">Helpful hint</span>
+          <button aria-controls="">Empty controls</button>
+        </main></body></html>"""
+        issues = run_rules(parse_html(bad_html), "test.html", bad_html)
+        rule_ids = [i.rule_id for i in issues]
+        self.assertEqual(rule_ids.count("aria-valid-role"), 3)
+        self.assertEqual(rule_ids.count("aria-reference-exists"), 3)
+
+        good_html = """<html lang="en"><head><title>ARIA Refs</title></head><body><main>
+          <h2 id="dlg-title">Confirm</h2>
+          <p id="dlg-desc">Are you sure?</p>
+          <div role="dialog" aria-labelledby="dlg-title" aria-describedby="dlg-desc">
+            <button type="button" aria-controls="panel-1">Toggle</button>
+            <div id="panel-1">Details</div>
+          </div>
+          <span aria-labelledby="dynamic">Template placeholder</span>
+        </main></body></html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
     def test_skip_link_and_tabindex_positive(self) -> None:
         bad_html = """<html lang="en"><head><title>Nav</title></head><body>
           <nav><a href="/home">Home</a></nav>
