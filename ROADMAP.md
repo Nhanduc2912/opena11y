@@ -31,3 +31,9 @@
 - [x] CSS custom property (`var(--token)`) resolution across stylesheets
 - [x] ARIA landmark nesting & duplicate landmark label validation
 - [x] Optional watch mode for local development feedback
+
+## Phase 6: CSS Color 4, Deeper ARIA/WCAG Rules & Interactive HTML Reporting (Complete)
+- [x] CSS Color 4 (`oklch()`, `oklab()`, `hwb()`, full 148 CSS named colors) contrast parsing
+- [x] `aria-valid-role` and `aria-reference-exists` IDREF validation rules
+- [x] `autocomplete-valid` (WCAG 1.3.5), `meta-refresh` (WCAG 2.2.1), `media-autoplay` (WCAG 1.4.2), and `svg-img-alt` rules
+- [x] Interactive severity filters & rule breakdown in self-contained HTML reports, plus expanded JSX/Vue bindings and empty `lang=""` auto-fix
