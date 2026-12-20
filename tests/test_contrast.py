@@ -46,7 +46,31 @@ class ContrastTests(unittest.TestCase):
     def test_parse_named_colors_and_important(self) -> None:
         self.assertEqual(parse_color("navy !important"), RGBA(0, 0, 128, 1.0))
         self.assertEqual(parse_color("RebeccaPurple"), RGBA(102, 51, 153, 1.0))
+        self.assertEqual(parse_color("dodgerblue"), RGBA(30, 144, 255, 1.0))
+        self.assertEqual(parse_color("darkslategray"), RGBA(47, 79, 79, 1.0))
         self.assertIsNone(parse_color("not-a-color"))
+
+    def test_parse_css4_hwb_oklab_and_oklch(self) -> None:
+        self.assertEqual(parse_color("hwb(0 0% 0%)"), RGBA(255, 0, 0, 1.0))
+        self.assertEqual(parse_color("hwb(120deg 50% 50% / 0.5)"), RGBA(128, 128, 128, 0.5))
+        self.assertEqual(parse_color("hsl(0.5turn 100% 50%)"), RGBA(0, 255, 255, 1.0))
+
+        self.assertEqual(parse_color("oklch(0 0 0)"), BLACK)
+        self.assertEqual(parse_color("oklch(100% 0 none)"), WHITE)
+        red_oklch = parse_color("oklch(0.627955 0.257683 29.2339)")
+        assert red_oklch is not None
+        self.assertGreaterEqual(red_oklch.r, 252)
+        self.assertLessEqual(red_oklch.g, 3)
+        self.assertLessEqual(red_oklch.b, 3)
+
+        green_oklab = parse_color("oklab(51.975% -0.1403 0.10768 / 80%)")
+        assert green_oklab is not None
+        self.assertLessEqual(green_oklab.r, 5)
+        self.assertAlmostEqual(green_oklab.g, 128, delta=3)
+        self.assertLessEqual(green_oklab.b, 5)
+        self.assertAlmostEqual(green_oklab.a, 0.8, places=3)
+
+        self.assertIsNone(parse_color("oklch(0.5 invalid 120)"))
 
     def test_luminance_and_contrast_ratios(self) -> None:
         self.assertAlmostEqual(relative_luminance(BLACK), 0.0, places=5)

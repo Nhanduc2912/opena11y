@@ -2,67 +2,166 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
-# Core CSS color keywords (case-insensitive) mapped to (R, G, B, A).
+# Standard CSS Color 4 named colors (case-insensitive) mapped to (R, G, B, A).
 CSS_NAMED_COLORS: dict[str, tuple[int, int, int, float]] = {
     "transparent": (0, 0, 0, 0.0),
-    "black": (0, 0, 0, 1.0),
-    "silver": (192, 192, 192, 1.0),
-    "gray": (128, 128, 128, 1.0),
-    "grey": (128, 128, 128, 1.0),
-    "white": (255, 255, 255, 1.0),
-    "maroon": (128, 0, 0, 1.0),
-    "red": (255, 0, 0, 1.0),
-    "purple": (128, 0, 128, 1.0),
-    "fuchsia": (255, 0, 255, 1.0),
-    "magenta": (255, 0, 255, 1.0),
-    "green": (0, 128, 0, 1.0),
-    "lime": (0, 255, 0, 1.0),
-    "olive": (128, 128, 0, 1.0),
-    "yellow": (255, 255, 0, 1.0),
-    "navy": (0, 0, 128, 1.0),
-    "blue": (0, 0, 255, 1.0),
-    "teal": (0, 128, 128, 1.0),
+    "aliceblue": (240, 248, 255, 1.0),
+    "antiquewhite": (250, 235, 215, 1.0),
     "aqua": (0, 255, 255, 1.0),
+    "aquamarine": (127, 255, 212, 1.0),
+    "azure": (240, 255, 255, 1.0),
+    "beige": (245, 245, 220, 1.0),
+    "bisque": (255, 228, 196, 1.0),
+    "black": (0, 0, 0, 1.0),
+    "blanchedalmond": (255, 235, 205, 1.0),
+    "blue": (0, 0, 255, 1.0),
+    "blueviolet": (138, 43, 226, 1.0),
+    "brown": (165, 42, 42, 1.0),
+    "burlywood": (222, 184, 135, 1.0),
+    "cadetblue": (95, 158, 160, 1.0),
+    "chartreuse": (127, 255, 0, 1.0),
+    "chocolate": (210, 105, 30, 1.0),
+    "coral": (255, 127, 80, 1.0),
+    "cornflowerblue": (100, 149, 237, 1.0),
+    "cornsilk": (255, 248, 220, 1.0),
+    "crimson": (220, 20, 60, 1.0),
     "cyan": (0, 255, 255, 1.0),
-    "orange": (255, 165, 0, 1.0),
-    "rebeccapurple": (102, 51, 153, 1.0),
-    "lightgray": (211, 211, 211, 1.0),
-    "lightgrey": (211, 211, 211, 1.0),
+    "darkblue": (0, 0, 139, 1.0),
+    "darkcyan": (0, 139, 139, 1.0),
+    "darkgoldenrod": (184, 134, 11, 1.0),
     "darkgray": (169, 169, 169, 1.0),
+    "darkgreen": (0, 100, 0, 1.0),
     "darkgrey": (169, 169, 169, 1.0),
+    "darkkhaki": (189, 183, 107, 1.0),
+    "darkmagenta": (139, 0, 139, 1.0),
+    "darkolivegreen": (85, 107, 47, 1.0),
+    "darkorange": (255, 140, 0, 1.0),
+    "darkorchid": (153, 50, 204, 1.0),
+    "darkred": (139, 0, 0, 1.0),
+    "darksalmon": (233, 150, 122, 1.0),
+    "darkseagreen": (143, 188, 143, 1.0),
+    "darkslateblue": (72, 61, 139, 1.0),
+    "darkslategray": (47, 79, 79, 1.0),
+    "darkslategrey": (47, 79, 79, 1.0),
+    "darkturquoise": (0, 206, 209, 1.0),
+    "darkviolet": (148, 0, 211, 1.0),
+    "deeppink": (255, 20, 147, 1.0),
+    "deepskyblue": (0, 191, 255, 1.0),
     "dimgray": (105, 105, 105, 1.0),
     "dimgrey": (105, 105, 105, 1.0),
+    "dodgerblue": (30, 144, 255, 1.0),
+    "firebrick": (178, 34, 34, 1.0),
+    "floralwhite": (255, 250, 240, 1.0),
+    "forestgreen": (34, 139, 34, 1.0),
+    "fuchsia": (255, 0, 255, 1.0),
+    "gainsboro": (220, 220, 220, 1.0),
+    "ghostwhite": (248, 248, 255, 1.0),
+    "gold": (255, 215, 0, 1.0),
+    "goldenrod": (218, 165, 32, 1.0),
+    "gray": (128, 128, 128, 1.0),
+    "green": (0, 128, 0, 1.0),
+    "greenyellow": (173, 255, 47, 1.0),
+    "grey": (128, 128, 128, 1.0),
+    "honeydew": (240, 255, 240, 1.0),
+    "hotpink": (255, 105, 180, 1.0),
+    "indianred": (205, 92, 92, 1.0),
+    "indigo": (75, 0, 130, 1.0),
+    "ivory": (255, 255, 240, 1.0),
+    "khaki": (240, 230, 140, 1.0),
+    "lavender": (230, 230, 250, 1.0),
+    "lavenderblush": (255, 240, 245, 1.0),
+    "lawngreen": (124, 252, 0, 1.0),
+    "lemonchiffon": (255, 250, 205, 1.0),
+    "lightblue": (173, 216, 230, 1.0),
+    "lightcoral": (240, 128, 128, 1.0),
+    "lightcyan": (224, 255, 255, 1.0),
+    "lightgoldenrodyellow": (250, 250, 210, 1.0),
+    "lightgray": (211, 211, 211, 1.0),
+    "lightgreen": (144, 238, 144, 1.0),
+    "lightgrey": (211, 211, 211, 1.0),
+    "lightpink": (255, 182, 193, 1.0),
+    "lightsalmon": (255, 160, 122, 1.0),
+    "lightseagreen": (32, 178, 170, 1.0),
+    "lightskyblue": (135, 206, 250, 1.0),
+    "lightslategray": (119, 136, 153, 1.0),
+    "lightslategrey": (119, 136, 153, 1.0),
+    "lightsteelblue": (176, 196, 222, 1.0),
+    "lightyellow": (255, 255, 224, 1.0),
+    "lime": (0, 255, 0, 1.0),
+    "limegreen": (50, 205, 50, 1.0),
+    "linen": (250, 240, 230, 1.0),
+    "magenta": (255, 0, 255, 1.0),
+    "maroon": (128, 0, 0, 1.0),
+    "mediumaquamarine": (102, 205, 170, 1.0),
+    "mediumblue": (0, 0, 205, 1.0),
+    "mediumorchid": (186, 85, 211, 1.0),
+    "mediumpurple": (147, 112, 219, 1.0),
+    "mediumseagreen": (60, 179, 113, 1.0),
+    "mediumslateblue": (123, 104, 238, 1.0),
+    "mediumspringgreen": (0, 250, 154, 1.0),
+    "mediumturquoise": (72, 209, 204, 1.0),
+    "mediumvioletred": (199, 21, 133, 1.0),
+    "midnightblue": (25, 25, 112, 1.0),
+    "mintcream": (245, 255, 250, 1.0),
+    "mistyrose": (255, 228, 225, 1.0),
+    "moccasin": (255, 228, 181, 1.0),
+    "navajowhite": (255, 222, 173, 1.0),
+    "navy": (0, 0, 128, 1.0),
+    "oldlace": (253, 245, 230, 1.0),
+    "olive": (128, 128, 0, 1.0),
+    "olivedrab": (107, 142, 35, 1.0),
+    "orange": (255, 165, 0, 1.0),
+    "orangered": (255, 69, 0, 1.0),
+    "orchid": (218, 112, 214, 1.0),
+    "palegoldenrod": (238, 232, 170, 1.0),
+    "palegreen": (152, 251, 152, 1.0),
+    "paleturquoise": (175, 238, 238, 1.0),
+    "palevioletred": (219, 112, 147, 1.0),
+    "papayawhip": (255, 239, 213, 1.0),
+    "peachpuff": (255, 218, 185, 1.0),
+    "peru": (205, 133, 63, 1.0),
+    "pink": (255, 192, 203, 1.0),
+    "plum": (221, 160, 221, 1.0),
+    "powderblue": (176, 224, 230, 1.0),
+    "purple": (128, 0, 128, 1.0),
+    "rebeccapurple": (102, 51, 153, 1.0),
+    "red": (255, 0, 0, 1.0),
+    "rosybrown": (188, 143, 143, 1.0),
+    "royalblue": (65, 105, 225, 1.0),
+    "saddlebrown": (139, 69, 19, 1.0),
+    "salmon": (250, 128, 114, 1.0),
+    "sandybrown": (244, 164, 96, 1.0),
+    "seagreen": (46, 139, 87, 1.0),
+    "seashell": (255, 245, 238, 1.0),
+    "sienna": (160, 82, 45, 1.0),
+    "silver": (192, 192, 192, 1.0),
+    "skyblue": (135, 206, 235, 1.0),
+    "slateblue": (106, 90, 205, 1.0),
     "slategray": (112, 128, 144, 1.0),
     "slategrey": (112, 128, 144, 1.0),
-    "darkblue": (0, 0, 139, 1.0),
-    "darkgreen": (0, 100, 0, 1.0),
-    "darkred": (139, 0, 0, 1.0),
-    "lightblue": (173, 216, 230, 1.0),
-    "lightgreen": (144, 238, 144, 1.0),
-    "lightyellow": (255, 255, 224, 1.0),
-    "gold": (255, 215, 0, 1.0),
-    "indigo": (75, 0, 130, 1.0),
-    "violet": (238, 130, 238, 1.0),
-    "pink": (255, 192, 203, 1.0),
-    "brown": (165, 42, 42, 1.0),
-    "beige": (245, 245, 220, 1.0),
-    "ivory": (255, 255, 240, 1.0),
-    "coral": (255, 127, 80, 1.0),
-    "crimson": (220, 20, 60, 1.0),
-    "khaki": (240, 230, 140, 1.0),
-    "plum": (221, 160, 221, 1.0),
-    "salmon": (250, 128, 114, 1.0),
+    "snow": (255, 250, 250, 1.0),
+    "springgreen": (0, 255, 127, 1.0),
+    "steelblue": (70, 130, 180, 1.0),
     "tan": (210, 180, 140, 1.0),
+    "teal": (0, 128, 128, 1.0),
+    "thistle": (216, 191, 216, 1.0),
+    "tomato": (255, 99, 71, 1.0),
     "turquoise": (64, 224, 208, 1.0),
+    "violet": (238, 130, 238, 1.0),
     "wheat": (245, 222, 179, 1.0),
+    "white": (255, 255, 255, 1.0),
+    "whitesmoke": (245, 245, 245, 1.0),
+    "yellow": (255, 255, 0, 1.0),
+    "yellowgreen": (154, 205, 50, 1.0),
 }
 
 _HEX_RE = re.compile(r"^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
-_FUNC_RE = re.compile(r"^(rgba?|hsla?)\(\s*([^)]+)\s*\)$", re.IGNORECASE)
+_FUNC_RE = re.compile(r"^(rgba?|hsla?|hwb|oklab|oklch)\(\s*([^)]+)\s*\)$", re.IGNORECASE)
 _STYLE_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _CSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
 _LENGTH_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*(px|pt|rem|em)?$", re.IGNORECASE)
@@ -97,7 +196,9 @@ def _clamp_alpha(val: float) -> float:
 
 
 def _parse_alpha(token: str) -> float | None:
-    token = token.strip()
+    token = token.strip().lower()
+    if token == "none":
+        return 0.0
     try:
         if token.endswith("%"):
             return _clamp_alpha(float(token[:-1]) / 100.0)
@@ -107,11 +208,45 @@ def _parse_alpha(token: str) -> float | None:
 
 
 def _parse_rgb_channel(token: str) -> int | None:
-    token = token.strip()
+    token = token.strip().lower()
+    if token == "none":
+        return 0
     try:
         if token.endswith("%"):
             return _clamp_byte(float(token[:-1]) * 255.0 / 100.0)
         return _clamp_byte(float(token))
+    except ValueError:
+        return None
+
+
+def _parse_angle_deg(token: str) -> float | None:
+    """Parse CSS angle token (deg, rad, grad, turn, unitless, or none) to degrees."""
+    t = token.strip().lower()
+    if t == "none":
+        return 0.0
+    try:
+        if t.endswith("turn"):
+            return float(t[:-4]) * 360.0
+        if t.endswith("grad"):
+            return float(t[:-4]) * 0.9
+        if t.endswith("rad"):
+            return math.degrees(float(t[:-3]))
+        if t.endswith("deg"):
+            return float(t[:-3])
+        return float(t)
+    except ValueError:
+        return None
+
+
+def _parse_percent_or_number(token: str, pct_scale: float = 1.0) -> float | None:
+    """Parse a CSS number, percentage (scaled by pct_scale / 100), or none."""
+    t = token.strip().lower()
+    if t == "none":
+        return 0.0
+    try:
+        if t.endswith("%"):
+            return float(t[:-1]) * (pct_scale / 100.0)
+        return float(t)
     except ValueError:
         return None
 
@@ -141,6 +276,52 @@ def _hsl_to_rgb(h_deg: float, s_pct: float, l_pct: float) -> tuple[int, int, int
     g = _clamp_byte(hue_to_rgb(p, q, h) * 255.0)
     b = _clamp_byte(hue_to_rgb(p, q, h - 1.0 / 3.0) * 255.0)
     return r, g, b
+
+
+def _hwb_to_rgb(h_deg: float, w_pct: float, b_pct: float) -> tuple[int, int, int]:
+    """Convert CSS Color 4 hwb(h, w%, b%) to 8-bit sRGB channels."""
+    w = max(0.0, w_pct) / 100.0
+    b = max(0.0, b_pct) / 100.0
+    if w + b >= 1.0:
+        gray = _clamp_byte((w / (w + b)) * 255.0)
+        return gray, gray, gray
+    r0, g0, b0 = _hsl_to_rgb(h_deg, 100.0, 50.0)
+    scale = 1.0 - w - b
+    return (
+        _clamp_byte((r0 / 255.0 * scale + w) * 255.0),
+        _clamp_byte((g0 / 255.0 * scale + w) * 255.0),
+        _clamp_byte((b0 / 255.0 * scale + w) * 255.0),
+    )
+
+
+def _srgb_gamma_encode(linear: float) -> int:
+    c = max(0.0, min(1.0, linear))
+    if c <= 0.0031308:
+        encoded = 12.92 * c
+    else:
+        encoded = 1.055 * (c ** (1.0 / 2.4)) - 0.055
+    return _clamp_byte(encoded * 255.0)
+
+
+def _oklab_to_rgb(lightness: float, a_axis: float, b_axis: float) -> tuple[int, int, int]:
+    """Convert CSS Color 4 Oklab (L in [0,1], a, b) to clamped 8-bit sRGB."""
+    l_root = lightness + 0.3963377774 * a_axis + 0.2158037573 * b_axis
+    m_root = lightness - 0.1055613458 * a_axis - 0.0638541728 * b_axis
+    s_root = lightness - 0.0894841775 * a_axis - 1.2914855480 * b_axis
+
+    l_lms = l_root * l_root * l_root
+    m_lms = m_root * m_root * m_root
+    s_lms = s_root * s_root * s_root
+
+    r_lin = 4.0767416621 * l_lms - 3.3077115913 * m_lms + 0.2309699292 * s_lms
+    g_lin = -1.2684380046 * l_lms + 2.6097574011 * m_lms - 0.3413193965 * s_lms
+    b_lin = -0.0041960863 * l_lms - 0.7034186147 * m_lms + 1.7076147010 * s_lms
+
+    return (
+        _srgb_gamma_encode(r_lin),
+        _srgb_gamma_encode(g_lin),
+        _srgb_gamma_encode(b_lin),
+    )
 
 
 def _split_func_args(raw: str) -> tuple[list[str], str | None]:
@@ -214,16 +395,47 @@ def parse_color(value: str) -> RGBA | None:
         return RGBA(r, g, b, alpha)
 
     if fn in ("hsl", "hsla"):
-        try:
-            h_tok = channels[0].lower().removesuffix("deg")
-            h = float(h_tok)
-            if not channels[1].endswith("%") or not channels[2].endswith("%"):
-                return None
-            s = float(channels[1][:-1])
-            l_val = float(channels[2][:-1])
-        except ValueError:
+        h = _parse_angle_deg(channels[0])
+        s = _parse_percent_or_number(channels[1], pct_scale=100.0)
+        l_val = _parse_percent_or_number(channels[2], pct_scale=100.0)
+        if h is None or s is None or l_val is None:
+            return None
+        if (not channels[1].endswith("%") and channels[1].lower() != "none") or (
+            not channels[2].endswith("%") and channels[2].lower() != "none"
+        ):
             return None
         r, g, b = _hsl_to_rgb(h, s, l_val)
+        return RGBA(r, g, b, alpha)
+
+    if fn == "hwb":
+        h = _parse_angle_deg(channels[0])
+        w = _parse_percent_or_number(channels[1], pct_scale=100.0)
+        b_pct = _parse_percent_or_number(channels[2], pct_scale=100.0)
+        if h is None or w is None or b_pct is None:
+            return None
+        r, g, b = _hwb_to_rgb(h, w, b_pct)
+        return RGBA(r, g, b, alpha)
+
+    if fn == "oklab":
+        lightness = _parse_percent_or_number(channels[0], pct_scale=1.0)
+        a_axis = _parse_percent_or_number(channels[1], pct_scale=0.4)
+        b_axis = _parse_percent_or_number(channels[2], pct_scale=0.4)
+        if lightness is None or a_axis is None or b_axis is None:
+            return None
+        lightness = max(0.0, min(1.0, lightness))
+        r, g, b = _oklab_to_rgb(lightness, a_axis, b_axis)
+        return RGBA(r, g, b, alpha)
+
+    if fn == "oklch":
+        lightness = _parse_percent_or_number(channels[0], pct_scale=1.0)
+        chroma = _parse_percent_or_number(channels[1], pct_scale=0.4)
+        hue = _parse_angle_deg(channels[2])
+        if lightness is None or chroma is None or hue is None:
+            return None
+        lightness = max(0.0, min(1.0, lightness))
+        chroma = max(0.0, chroma)
+        hue_rad = math.radians(hue)
+        r, g, b = _oklab_to_rgb(lightness, chroma * math.cos(hue_rad), chroma * math.sin(hue_rad))
         return RGBA(r, g, b, alpha)
 
     return None
