@@ -20,6 +20,7 @@ from opena11y.contrast import (
     parse_color,
     parse_css_length_px,
     parse_declarations,
+    parse_opacity,
     parse_padding_px,
     parse_stylesheet_rules,
     relative_luminance,
@@ -151,6 +152,30 @@ class ContrastTests(unittest.TestCase):
         )
         self.assertEqual(resolved["color"], "#767676")
         self.assertEqual(resolved["padding"], "4px 8px")
+
+    def test_color_mix_currentcolor_and_opacity(self) -> None:
+        self.assertEqual(parse_color("color-mix(in srgb, #000000, #ffffff)"), RGBA(128, 128, 128, 1.0))
+        self.assertEqual(parse_color("color-mix(in srgb, #ff0000 25%, #0000ff)"), RGBA(64, 0, 191, 1.0))
+        self.assertEqual(
+            parse_color("color-mix(in srgb, #000000 50%, transparent)"),
+            RGBA(0, 0, 0, 0.5),
+        )
+        # Sub-100% sum scales alpha per CSS Color 5
+        self.assertEqual(
+            parse_color("color-mix(in srgb, #ff0000 30%, #0000ff 30%)"),
+            RGBA(128, 0, 128, 0.6),
+        )
+        # Nested functions & currentcolor
+        mixed_nested = parse_color("color-mix(in srgb-linear, oklch(0 0 0) 50%, currentcolor 50%)", current_color=WHITE)
+        assert mixed_nested is not None
+        self.assertAlmostEqual(mixed_nested.r, 188, delta=2)
+        self.assertEqual(parse_color("currentcolor", current_color=BLACK), BLACK)
+        self.assertIsNone(parse_color("color-mix(in lab, #000, #fff)"))
+
+        self.assertAlmostEqual(parse_opacity("0.4 !important") or 0.0, 0.4)
+        self.assertAlmostEqual(parse_opacity("50%") or 0.0, 0.5)
+        self.assertEqual(parse_opacity("1.5"), 1.0)
+        self.assertIsNone(parse_opacity("auto"))
 
 
 if __name__ == "__main__":

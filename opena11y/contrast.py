@@ -294,13 +294,15 @@ def _hwb_to_rgb(h_deg: float, w_pct: float, b_pct: float) -> tuple[int, int, int
     )
 
 
-def _srgb_gamma_encode(linear: float) -> int:
+def _srgb_gamma_encode_float(linear: float) -> float:
     c = max(0.0, min(1.0, linear))
     if c <= 0.0031308:
-        encoded = 12.92 * c
-    else:
-        encoded = 1.055 * (c ** (1.0 / 2.4)) - 0.055
-    return _clamp_byte(encoded * 255.0)
+        return 12.92 * c
+    return 1.055 * (c ** (1.0 / 2.4)) - 0.055
+
+
+def _srgb_gamma_encode(linear: float) -> int:
+    return _clamp_byte(_srgb_gamma_encode_float(linear) * 255.0)
 
 
 def _oklab_to_rgb(lightness: float, a_axis: float, b_axis: float) -> tuple[int, int, int]:
@@ -342,7 +344,146 @@ def _split_func_args(raw: str) -> tuple[list[str], str | None]:
     return parts, alpha_part
 
 
-def parse_color(value: str) -> RGBA | None:
+def _split_top_level_commas(text: str) -> list[str]:
+    """Split text by commas outside nested parentheses and quotes."""
+    parts: list[str] = []
+    depth = 0
+    in_quote: str | None = None
+    start = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+        else:
+            if ch in ("'", '"'):
+                in_quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth = max(0, depth - 1)
+            elif ch == "," and depth == 0:
+                parts.append(text[start:i].strip())
+                start = i + 1
+        i += 1
+    parts.append(text[start:].strip())
+    return parts
+
+
+def split_css_tokens(text: str) -> list[str]:
+    """Split CSS value tokens on whitespace outside parentheses."""
+    tokens: list[str] = []
+    depth = 0
+    start: int | None = None
+    for i, ch in enumerate(text):
+        if ch == "(":
+            if start is None:
+                start = i
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch.isspace() and depth == 0:
+            if start is not None:
+                tokens.append(text[start:i])
+                start = None
+        elif start is None:
+            start = i
+    if start is not None:
+        tokens.append(text[start:])
+    return tokens
+
+
+def _parse_color_mix_component(
+    component: str,
+    current_color: RGBA | None = None,
+) -> tuple[RGBA, float | None] | None:
+    tokens = split_css_tokens(component.strip())
+    if not tokens or len(tokens) > 2:
+        return None
+    if len(tokens) == 1:
+        color = parse_color(tokens[0], current_color=current_color)
+        return (color, None) if color is not None else None
+
+    first, second = tokens[0], tokens[1]
+    if first.endswith("%"):
+        pct = _parse_percent_or_number(first, pct_scale=100.0)
+        color = parse_color(second, current_color=current_color)
+    elif second.endswith("%"):
+        pct = _parse_percent_or_number(second, pct_scale=100.0)
+        color = parse_color(first, current_color=current_color)
+    else:
+        return None
+    if color is None or pct is None or pct < 0.0 or pct > 100.0:
+        return None
+    return color, pct
+
+
+def _parse_color_mix(text: str, current_color: RGBA | None = None) -> RGBA | None:
+    """Parse CSS Color 5 color-mix(in srgb|srgb-linear, c1 [p1%], c2 [p2%])."""
+    lower = text.lower()
+    if not lower.startswith("color-mix(") or _find_matching_paren(text, 9) != len(text) - 1:
+        return None
+    inner = text[10:-1].strip()
+    args = _split_top_level_commas(inner)
+    if len(args) != 3:
+        return None
+
+    method_tokens = args[0].lower().split()
+    if len(method_tokens) != 2 or method_tokens[0] != "in":
+        return None
+    color_space = method_tokens[1]
+    if color_space not in {"srgb", "srgb-linear"}:
+        return None
+
+    comp1 = _parse_color_mix_component(args[1], current_color=current_color)
+    comp2 = _parse_color_mix_component(args[2], current_color=current_color)
+    if comp1 is None or comp2 is None:
+        return None
+
+    c1, p1 = comp1
+    c2, p2 = comp2
+    if p1 is None and p2 is None:
+        p1, p2 = 50.0, 50.0
+    elif p1 is None:
+        assert p2 is not None
+        p1 = 100.0 - p2
+    elif p2 is None:
+        p2 = 100.0 - p1
+
+    total = p1 + p2
+    if p1 < 0.0 or p2 < 0.0 or total <= 0.0:
+        return None
+
+    alpha_mult = total / 100.0 if total < 100.0 else 1.0
+    w1 = p1 / total
+    w2 = p2 / total
+    a_interp = c1.a * w1 + c2.a * w2
+    if a_interp <= 0.0:
+        return RGBA(0, 0, 0, 0.0)
+
+    if color_space == "srgb":
+        r = (c1.r * c1.a * w1 + c2.r * c2.a * w2) / a_interp
+        g = (c1.g * c1.a * w1 + c2.g * c2.a * w2) / a_interp
+        b = (c1.b * c1.a * w1 + c2.b * c2.a * w2) / a_interp
+        return RGBA(_clamp_byte(r), _clamp_byte(g), _clamp_byte(b), _clamp_alpha(a_interp * alpha_mult))
+
+    r_lin = (_linearize_channel(c1.r) * c1.a * w1 + _linearize_channel(c2.r) * c2.a * w2) / a_interp
+    g_lin = (_linearize_channel(c1.g) * c1.a * w1 + _linearize_channel(c2.g) * c2.a * w2) / a_interp
+    b_lin = (_linearize_channel(c1.b) * c1.a * w1 + _linearize_channel(c2.b) * c2.a * w2) / a_interp
+    return RGBA(
+        _srgb_gamma_encode(r_lin),
+        _srgb_gamma_encode(g_lin),
+        _srgb_gamma_encode(b_lin),
+        _clamp_alpha(a_interp * alpha_mult),
+    )
+
+
+def parse_color(value: str, current_color: RGBA | None = None) -> RGBA | None:
     """Parse a CSS color string into RGBA, or return None if unsupported/invalid."""
     text = value.strip()
     if not text:
@@ -350,6 +491,12 @@ def parse_color(value: str) -> RGBA | None:
     # Strip !important suffix if present
     text = _IMPORTANT_RE.sub("", text).strip()
     lower = text.lower()
+
+    if lower == "currentcolor":
+        return current_color
+
+    if lower.startswith("color-mix("):
+        return _parse_color_mix(text, current_color=current_color)
 
     if lower in CSS_NAMED_COLORS:
         r, g, b, a = CSS_NAMED_COLORS[lower]
@@ -670,6 +817,19 @@ def parse_stylesheet_rules(css_text: str) -> dict[str, dict[str, str]]:
                 existing = rules.setdefault(sel_clean, {})
                 existing.update(decls)
     return rules
+
+
+def parse_opacity(value: str) -> float | None:
+    """Parse a CSS opacity value (number or percentage) clamped to [0.0, 1.0]."""
+    cleaned = _IMPORTANT_RE.sub("", value.strip()).strip().lower()
+    if not cleaned:
+        return None
+    try:
+        if cleaned.endswith("%"):
+            return _clamp_alpha(float(cleaned[:-1]) / 100.0)
+        return _clamp_alpha(float(cleaned))
+    except ValueError:
+        return None
 
 
 def parse_css_length_px(value: str) -> float | None:

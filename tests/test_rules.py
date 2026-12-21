@@ -404,6 +404,41 @@ class RuleEngineTests(unittest.TestCase):
         allowed_two = '<html lang="en"><head><title>VP</title><meta name="viewport" content="width=device-width, maximum-scale=2.0"></head><body><main>Ok</main></body></html>'
         self.assertEqual(self._rule_ids(allowed_two), [])
 
+    def test_opacity_color_mix_and_currentcolor_rules(self) -> None:
+        html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Color Mix and Opacity</title>
+          <style>
+            .muted-opacity { color: #000000; opacity: 0.35; }
+            .mixed-low { color: color-mix(in srgb, #111111 20%, #ffffff); background-color: #ffffff; }
+            .mixed-ok { color: color-mix(in srgb, #111111 85%, #ffffff); background-color: #ffffff; }
+            .hidden-fade { color: #cccccc; opacity: 0; }
+            .ring-low:focus-visible { color: #e5e5e5; outline: 2px solid currentcolor; }
+            .ring-ok:focus-visible { color: #1d4ed8; outline: 2px solid currentcolor; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <p class="muted-opacity">Faded text fails contrast</p>
+            <p class="mixed-low">Too light mix</p>
+            <p class="mixed-ok">Readable mix</p>
+            <p class="hidden-fade">Invisible text skipped</p>
+            <button class="ring-low">Low focus ring</button>
+            <button class="ring-ok">Strong focus ring</button>
+          </main>
+        </body>
+        </html>"""
+        issues = run_rules(parse_html(html), "test.html", html)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in issues],
+            [
+                ("focus-appearance", 5),
+                ("color-contrast", 16),
+                ("color-contrast", 17),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

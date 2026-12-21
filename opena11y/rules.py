@@ -20,9 +20,11 @@ from opena11y.contrast import (
     parse_color,
     parse_css_length_px,
     parse_declarations,
+    parse_opacity,
     parse_padding_px,
     parse_stylesheet_rules,
     resolve_declarations_vars,
+    split_css_tokens,
 )
 from opena11y.models import Issue, RuleInfo, Severity
 from opena11y.parser import HtmlNode
@@ -1051,6 +1053,7 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
         inherited_font: dict[str, str],
         has_explicit_color: bool,
         inherited_vars: dict[str, str],
+        inherited_opacity: float,
     ) -> None:
         if node.tag in {"head", "script", "style", "noscript", "template", "svg"} or _is_hidden_node(node):
             return
@@ -1062,22 +1065,33 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
         fg = inherited_fg
         bg = inherited_bg
         explicit = has_explicit_color
+        opacity = inherited_opacity
+
+        if "opacity" in decls:
+            parsed_opacity = parse_opacity(decls["opacity"])
+            if parsed_opacity is not None:
+                opacity = inherited_opacity * parsed_opacity
+                if 0.0 < opacity < 1.0:
+                    explicit = True
+
+        if opacity <= 0.0:
+            return
+
+        if "color" in decls:
+            parsed_fg = parse_color(decls["color"], current_color=inherited_fg)
+            if parsed_fg is not None:
+                fg = parsed_fg
+                explicit = True
 
         if "background-color" in decls:
-            parsed_bg = parse_color(decls["background-color"])
+            parsed_bg = parse_color(decls["background-color"], current_color=fg)
             if parsed_bg is not None and parsed_bg.a > 0.0:
                 bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
                 explicit = True
         elif "background" in decls:
-            parsed_bg = parse_color(decls["background"])
+            parsed_bg = parse_color(decls["background"], current_color=fg)
             if parsed_bg is not None and parsed_bg.a > 0.0:
                 bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
-                explicit = True
-
-        if "color" in decls:
-            parsed_fg = parse_color(decls["color"])
-            if parsed_fg is not None:
-                fg = parsed_fg
                 explicit = True
 
         merged_font = dict(inherited_font)
@@ -1086,8 +1100,9 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
                 merged_font[prop] = decls[prop]
 
         if explicit and node.text_parts and not node.tag.startswith("#"):
+            effective_fg = RGBA(fg.r, fg.g, fg.b, fg.a * opacity) if opacity < 1.0 else fg
             large = is_large_text(node.tag, merged_font)
-            ratio = contrast_ratio(fg, bg)
+            ratio = contrast_ratio(effective_fg, bg)
             if not meets_wcag_aa(ratio, large_text=large):
                 required = 3.0 if large else 4.5
                 issues.append(_make_issue(
@@ -1100,9 +1115,9 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
                 ))
 
         for child in node.children:
-            visit(child, fg, bg, merged_font, explicit, node_vars)
+            visit(child, fg, bg, merged_font, explicit, node_vars, opacity)
 
-    visit(root, BLACK, WHITE, {}, False, root_vars)
+    visit(root, BLACK, WHITE, {}, False, root_vars, 1.0)
     return issues
 
 
@@ -1218,15 +1233,33 @@ def _has_focus_replacement(decls: dict[str, str]) -> bool:
     return False
 
 
-def _extract_outline_color(decls: dict[str, str]) -> RGBA | None:
+def _selector_base_fg(
+    sel: str,
+    merged_rules: dict[str, dict[str, str]],
+    variables: dict[str, str],
+) -> RGBA:
+    base = sel.split(":", 1)[0].strip()
+    for candidate in (sel, base, "body", ":root"):
+        raw_decls = merged_rules.get(candidate)
+        if not raw_decls:
+            continue
+        decls = resolve_declarations_vars(raw_decls, variables)
+        if "color" in decls:
+            parsed = parse_color(decls["color"])
+            if parsed is not None:
+                return parsed
+    return BLACK
+
+
+def _extract_outline_color(decls: dict[str, str], current_color: RGBA = BLACK) -> RGBA | None:
     if "outline-color" in decls:
-        parsed = parse_color(decls["outline-color"])
+        parsed = parse_color(decls["outline-color"], current_color=current_color)
         if parsed is not None:
             return parsed
     if "outline" in decls:
         cleaned = _clean_css_val(decls["outline"])
-        for tok in cleaned.split():
-            parsed = parse_color(tok)
+        for tok in split_css_tokens(cleaned):
+            parsed = parse_color(tok, current_color=current_color)
             if parsed is not None and parsed.a > 0.0:
                 return parsed
     return None
@@ -1310,7 +1343,8 @@ def check_focus_appearance(root: HtmlNode, file_path: str, lines: list[str]) -> 
                 ))
                 continue
 
-            outline_color = _extract_outline_color(decls)
+            sel_fg = _selector_base_fg(sel, merged_rules, sel_vars)
+            outline_color = _extract_outline_color(decls, current_color=sel_fg)
             if outline_color is not None:
                 bg = _selector_base_bg(sel, merged_rules, sel_vars)
                 ratio = contrast_ratio(outline_color, bg)
