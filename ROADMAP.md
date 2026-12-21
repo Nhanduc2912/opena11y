@@ -37,3 +37,9 @@
 - [x] `aria-valid-role` and `aria-reference-exists` IDREF validation rules
 - [x] `autocomplete-valid` (WCAG 1.3.5), `meta-refresh` (WCAG 2.2.1), `media-autoplay` (WCAG 1.4.2), and `svg-img-alt` rules
 - [x] Interactive severity filters & rule breakdown in self-contained HTML reports, plus expanded JSX/Vue bindings and empty `lang=""` auto-fix
+
+## Phase 7: CSS Color 5, Deeper Focus/Name Rules & CI Ergonomics (Complete)
+- [x] CSS Color 5 `color-mix()` (`in srgb` / `in srgb-linear`), `currentcolor`, and element `opacity` contrast handling
+- [x] New WCAG 2.1/2.2 rules: `html-lang-valid`, `aria-hidden-focus`, `nested-interactive`, `heading-empty`, and `label-content-name-mismatch`
+- [x] Numeric `maximum-scale` viewport parsing/fixing and dynamic ARIA/boolean JSX & Vue bindings
+- [x] GitHub Actions workflow annotations (`--format github`), `--rule` filtering / `rules --rule` inspection, and interactive HTML rule + search filters
