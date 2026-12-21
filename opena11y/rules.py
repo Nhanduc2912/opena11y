@@ -148,6 +148,14 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="Screen readers rely on <html lang='...'> to select the correct pronunciation rules.",
         suggestion="Add a valid BCP 47 language tag on <html>, e.g. <html lang=\"en\">.",
     ),
+    "html-lang-valid": RuleInfo(
+        rule_id="html-lang-valid",
+        title="Document lang attribute must be a valid BCP 47 language tag",
+        wcag="3.1.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Malformed language tags (such as 'english' or 'en_US') prevent assistive tech from choosing the right voice.",
+        suggestion="Use a standard BCP 47 tag with hyphens (e.g. 'en', 'en-US', 'vi', or 'zh-Hant').",
+    ),
     "page-title": RuleInfo(
         rule_id="page-title",
         title="Document must contain a non-empty <title>",
@@ -364,6 +372,38 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="SVGs exposed as images without a <title>, aria-label, or aria-labelledby cannot be understood by assistive technology.",
         suggestion="Add a child <title>...</title> element, aria-label, or aria-labelledby on <svg role=\"img\">.",
     ),
+    "aria-hidden-focus": RuleInfo(
+        rule_id="aria-hidden-focus",
+        title="aria-hidden elements must not be or contain focusable elements",
+        wcag="4.1.2 / 2.4.3 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Keyboard users can still tab into focusable elements inside aria-hidden='true' while screen readers remain silent.",
+        suggestion="Remove aria-hidden='true', add tabindex='-1' and disabled, or use the HTML hidden attribute.",
+    ),
+    "nested-interactive": RuleInfo(
+        rule_id="nested-interactive",
+        title="Interactive controls must not be nested inside other interactive elements",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Nesting buttons, links, or form controls inside another interactive ancestor breaks focus and click activation.",
+        suggestion="Place interactive controls as siblings instead of nesting them inside <a>, <button>, or interactive roles.",
+    ),
+    "heading-empty": RuleInfo(
+        rule_id="heading-empty",
+        title="Headings must not be empty",
+        wcag="1.3.1 / 2.4.6 (Level AA)",
+        severity=Severity.MODERATE,
+        description="Empty <h1>-<h6> elements clutter screen-reader heading navigation without conveying structure.",
+        suggestion="Add descriptive heading text (or alt text on an inner image) or remove the empty heading tag.",
+    ),
+    "label-content-name-mismatch": RuleInfo(
+        rule_id="label-content-name-mismatch",
+        title="Accessible name must contain the visible text label",
+        wcag="2.5.3 (Level A)",
+        severity=Severity.SERIOUS,
+        description="When aria-label replaces visible button or link text without including it, speech-input users cannot activate the control by name.",
+        suggestion="Ensure aria-label starts with or includes the visible label text verbatim.",
+    ),
 }
 
 
@@ -396,6 +436,9 @@ def _is_hidden_node(node: HtmlNode) -> bool:
     return False
 
 
+_BCP47_TAG_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$")
+
+
 def check_html_lang(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     issues: list[Issue] = []
     html_nodes = [n for n in root.walk() if n.tag == "html"]
@@ -403,6 +446,26 @@ def check_html_lang(root: HtmlNode, file_path: str, lines: list[str]) -> list[Is
         lang = node.attr("lang")
         if not lang or not lang.strip():
             issues.append(_make_issue("html-lang", "<html> element is missing a non-empty lang attribute.", file_path, node.line, node.column, lines))
+    return issues
+
+
+def check_html_lang_valid(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "html":
+            continue
+        lang = (node.attr("lang") or "").strip()
+        if not lang or lang.lower() == "dynamic":
+            continue
+        if not _BCP47_TAG_RE.match(lang):
+            issues.append(_make_issue(
+                "html-lang-valid",
+                f"Invalid BCP 47 language tag lang='{lang}' on <html>.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
     return issues
 
 
@@ -500,6 +563,12 @@ def _has_accessible_name(node: HtmlNode) -> bool:
         return True
     for child in node.walk():
         if child.tag == "img" and (child.attr("alt") or "").strip():
+            return True
+        if child.tag == "svg" and (
+            (child.attr("aria-label") or "").strip()
+            or (child.attr("aria-labelledby") or "").strip()
+            or any(c.tag == "title" and c.full_text() for c in child.children)
+        ):
             return True
     return False
 
@@ -1570,14 +1639,149 @@ def check_landmark_unique(root: HtmlNode, file_path: str, lines: list[str]) -> l
     return issues
 
 
+def _is_hidden_by_html_attr(node: HtmlNode) -> bool:
+    curr: HtmlNode | None = node
+    while curr is not None:
+        if curr.has_attr("hidden"):
+            return True
+        curr = curr.parent
+    return False
+
+
+def _is_keyboard_focusable(node: HtmlNode) -> bool:
+    if _is_hidden_by_html_attr(node):
+        return False
+    if node.tag in {"button", "input", "select", "textarea"} and node.has_attr("disabled"):
+        return False
+    if node.has_attr("tabindex"):
+        raw_tab = (node.attr("tabindex") or "").strip()
+        try:
+            return int(raw_tab) >= 0
+        except ValueError:
+            pass
+    if node.tag in {"a", "area"} and node.has_attr("href"):
+        return True
+    if node.tag == "input":
+        return (node.attr("type") or "text").strip().lower() != "hidden"
+    return node.tag in {"button", "select", "textarea", "summary"}
+
+
+def check_aria_hidden_focus(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+
+    def visit(node: HtmlNode, inside_aria_hidden: bool) -> None:
+        if node.has_attr("hidden"):
+            return
+        self_aria_hidden = (node.attr("aria-hidden") or "").strip().lower() == "true"
+        in_hidden_ctx = inside_aria_hidden or self_aria_hidden
+        if in_hidden_ctx and _is_keyboard_focusable(node):
+            issues.append(_make_issue(
+                "aria-hidden-focus",
+                f"Focusable <{node.tag}> is inside or uses aria-hidden='true', trapping keyboard focus silently.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+        for child in node.children:
+            visit(child, in_hidden_ctx)
+
+    visit(root, False)
+    return issues
+
+
+def check_nested_interactive(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+
+    def visit(node: HtmlNode, interactive_ancestor: HtmlNode | None) -> None:
+        if _is_hidden_node(node):
+            return
+        is_interactive = _is_interactive_target(node)
+        if is_interactive and interactive_ancestor is not None:
+            issues.append(_make_issue(
+                "nested-interactive",
+                f"Interactive <{node.tag}> must not be nested inside <{interactive_ancestor.tag}>.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+        next_ancestor = node if is_interactive else interactive_ancestor
+        for child in node.children:
+            visit(child, next_ancestor)
+
+    visit(root, None)
+    return issues
+
+
+def check_heading_empty(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+            if _is_hidden_subtree(node):
+                continue
+            if not _has_accessible_name(node):
+                issues.append(_make_issue(
+                    "heading-empty",
+                    f"Heading <{node.tag}> has no accessible text.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+    return issues
+
+
+def _normalize_label_text(text: str) -> str:
+    cleaned = "".join(ch.lower() if (ch.isalnum() or ch.isspace()) else " " for ch in text)
+    return " ".join(cleaned.split())
+
+
+def check_label_content_name_mismatch(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if _is_hidden_subtree(node):
+            continue
+        is_control = _is_interactive_target(node)
+        if not is_control and node.tag == "input":
+            input_type = (node.attr("type") or "").strip().lower()
+            is_control = input_type in {"button", "submit", "reset"}
+        if not is_control:
+            continue
+        aria_label = (node.attr("aria-label") or "").strip()
+        if not aria_label or aria_label.lower() == "dynamic":
+            continue
+        visible = node.full_text()
+        if not visible or "dynamic" in visible.lower():
+            continue
+        if not any(ch.isalnum() for ch in visible):
+            continue
+        norm_visible = _normalize_label_text(visible)
+        norm_label = _normalize_label_text(aria_label)
+        if norm_visible and norm_visible not in norm_label:
+            issues.append(_make_issue(
+                "label-content-name-mismatch",
+                f"<{node.tag}> aria-label='{aria_label}' does not contain visible text '{visible}'.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
+    "html-lang-valid": check_html_lang_valid,
     "page-title": check_page_title,
     "img-alt": check_img_alt,
     "form-label": check_form_label,
     "heading-order": check_heading_order,
+    "heading-empty": check_heading_empty,
     "link-name": check_link_name,
     "button-name": check_button_name,
+    "label-content-name-mismatch": check_label_content_name_mismatch,
+    "nested-interactive": check_nested_interactive,
     "landmark-main": check_landmark_main,
     "landmark-nesting": check_landmark_nesting,
     "landmark-unique": check_landmark_unique,
@@ -1594,6 +1798,7 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "aria-required-attr": check_aria_required_attr,
     "aria-valid-role": check_aria_valid_role,
     "aria-reference-exists": check_aria_reference_exists,
+    "aria-hidden-focus": check_aria_hidden_focus,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,

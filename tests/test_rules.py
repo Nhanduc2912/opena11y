@@ -439,6 +439,51 @@ class RuleEngineTests(unittest.TestCase):
             ],
         )
 
+    def test_phase7_wcag_rules(self) -> None:
+        bad_html = """<!DOCTYPE html>
+        <html lang="en_US">
+        <head><title>Phase 7 Rules</title></head>
+        <body>
+          <main>
+            <h1></h1>
+            <a href="/card">Card <button type="button">Details</button></a>
+            <div aria-hidden="true"><a href="/trap">Hidden focus trap</a></div>
+            <button type="button" aria-label="Submit form">Send</button>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(
+            set(self._rule_ids(bad_html)),
+            {
+                "html-lang-valid",
+                "heading-empty",
+                "nested-interactive",
+                "aria-hidden-focus",
+                "label-content-name-mismatch",
+            },
+        )
+
+        # Also test non-alphanumeric icon button and disabled/tabindex=-1 inside aria-hidden
+        good_html = """<!DOCTYPE html>
+        <html lang="zh-Hant-TW">
+        <head><title>Phase 7 Pass</title></head>
+        <body>
+          <main>
+            <h1><img src="logo.png" alt="Community"></h1>
+            <button type="button" aria-label="Close modal">×</button>
+            <button type="button" aria-label="Send message now">Send</button>
+            <div aria-hidden="true">
+              <button type="button" tabindex="-1">Ignored</button>
+              <button type="button" disabled>Disabled</button>
+            </div>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
+        bad_english = '<html lang="english"><head><title>T</title></head><body><main>Hi</main></body></html>'
+        self.assertEqual(self._rule_ids(bad_english), ["html-lang-valid"])
+
 
 if __name__ == "__main__":
     unittest.main()
