@@ -109,6 +109,41 @@ def format_markdown(summary: AuditSummary) -> str:
     return "\n".join(lines)
 
 
+def _escape_github_data(value: str) -> str:
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _escape_github_prop(value: str) -> str:
+    return (
+        _escape_github_data(value)
+        .replace(":", "%3A")
+        .replace(",", "%2C")
+    )
+
+
+def _github_level(severity: Severity) -> str:
+    if severity in (Severity.CRITICAL, Severity.SERIOUS):
+        return "error"
+    if severity == Severity.MODERATE:
+        return "warning"
+    return "notice"
+
+
+def format_github(summary: AuditSummary) -> str:
+    """Format an AuditSummary as GitHub Actions workflow annotation commands."""
+    lines: list[str] = []
+    for report in summary.files:
+        file_uri = _escape_github_prop(_normalize_uri(report.file_path))
+        for issue in report.issues:
+            level = _github_level(issue.severity)
+            title = _escape_github_prop(f"OpenA11y {issue.rule_id} (WCAG {issue.wcag})")
+            msg = _escape_github_data(f"{issue.message} Fix: {issue.suggestion}")
+            lines.append(
+                f"::{level} file={file_uri},line={max(1, issue.line)},col={max(1, issue.column)},title={title}::{msg}"
+            )
+    return "\n".join(lines)
+
+
 def format_sarif(summary: AuditSummary) -> str:
     """Format an AuditSummary as SARIF v2.1.0 JSON for GitHub Code Scanning."""
     rule_list = list(RULES_REGISTRY.values())
@@ -207,7 +242,7 @@ def format_html(summary: AuditSummary) -> str:
                     else ""
                 )
                 rows.append(
-                    f'<tr data-severity="{sev}">'
+                    f'<tr data-severity="{sev}" data-rule="{html.escape(issue.rule_id)}">'
                     f"<td>{issue.line}:{issue.column}</td>"
                     f'<td><span class="sev sev-{sev}">{sev.upper()}</span></td>'
                     f"<td><code>{html.escape(issue.rule_id)}</code></td>"
@@ -231,7 +266,7 @@ def format_html(summary: AuditSummary) -> str:
                 "</table>"
             )
         sections.append(
-            '<section class="file-card">'
+            '<section class="file-card" data-file-card>'
             f'<h2><span>{esc_path}</span> <span class="badge {badge_cls}">{report.score}/100</span></h2>'
             f"{body_html}"
             "</section>"
@@ -252,8 +287,9 @@ def format_html(summary: AuditSummary) -> str:
     top_rules_html = ""
     if rule_counts:
         top_items = "".join(
-            f'<li><code>{html.escape(rid)}</code>: <strong>{cnt}</strong></li>'
-            for rid, cnt in sorted(rule_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+            f'<li><button type="button" class="filter-btn rule-btn" aria-pressed="false" data-rule-filter="{html.escape(rid)}">'
+            f'<code>{html.escape(rid)}</code> ({cnt})</button></li>'
+            for rid, cnt in sorted(rule_counts.items(), key=lambda kv: (-kv[1], kv[0]))
         )
         top_rules_html = (
             '<section aria-label="Issues by rule" class="file-card">'
@@ -285,7 +321,13 @@ def format_html(summary: AuditSummary) -> str:
     .filter-btn {{ min-height: 36px; min-width: 72px; padding: 0.4rem 0.85rem; border: 1px solid #64748b; border-radius: 6px; background: #ffffff; color: #0f172a; font-weight: 600; cursor: pointer; }}
     .filter-btn[aria-pressed="true"] {{ background: #1e293b; color: #ffffff; border-color: #1e293b; }}
     .filter-btn:focus-visible {{ outline: 2px solid #1d4ed8; outline-offset: 2px; }}
-    .rule-breakdown {{ display: flex; flex-wrap: wrap; gap: 0.65rem 1.25rem; list-style: none; padding: 0; margin: 0; }}
+    .search-box {{ display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-left: auto; }}
+    .search-box label {{ font-weight: 600; font-size: 0.9rem; color: #1e293b; }}
+    .search-box input {{ min-height: 36px; padding: 0.35rem 0.65rem; border: 1px solid #64748b; border-radius: 6px; font-size: 0.92rem; color: #0f172a; background: #ffffff; }}
+    .search-box input:focus-visible {{ outline: 2px solid #1d4ed8; outline-offset: 2px; }}
+    .filter-status {{ margin: 0 0 1rem; color: #334155; font-size: 0.9rem; }}
+    .rule-breakdown {{ display: flex; flex-wrap: wrap; gap: 0.5rem; list-style: none; padding: 0; margin: 0; }}
+    .rule-btn code {{ font-weight: 700; }}
     .file-card {{ background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem; }}
     .file-card h2 {{ margin: 0 0 1rem; font-size: 1.15rem; display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; }}
     .badge {{ padding: 0.2rem 0.65rem; border-radius: 999px; font-size: 0.875rem; font-weight: 700; }}
@@ -322,25 +364,80 @@ def format_html(summary: AuditSummary) -> str:
         {sev_cards}
       </section>
       <div class="filters" role="group" aria-label="Filter issues by severity">
-        <button type="button" class="filter-btn" aria-pressed="true" data-filter="all">All ({summary.total_issues})</button>
+        <button type="button" class="filter-btn sev-btn" aria-pressed="true" data-filter="all">All ({summary.total_issues})</button>
         {filter_buttons}
+        <div class="search-box">
+          <label for="issue-search">Search</label>
+          <input id="issue-search" type="search" placeholder="Filter rule, message, or file...">
+        </div>
       </div>
+      <p id="filter-status" class="filter-status" role="status" aria-live="polite">Showing {summary.total_issues} of {summary.total_issues} issue(s).</p>
       {top_rules_html}
       {''.join(sections)}
     </main>
   </div>
   <script>
-    document.querySelectorAll('.filter-btn').forEach(function (btn) {{
-      btn.addEventListener('click', function () {{
-        var selected = btn.getAttribute('data-filter');
-        document.querySelectorAll('.filter-btn').forEach(function (other) {{
-          other.setAttribute('aria-pressed', String(other === btn));
+    (function () {{
+      var activeSeverity = 'all';
+      var activeRule = '';
+      var searchInput = document.getElementById('issue-search');
+      var statusEl = document.getElementById('filter-status');
+      var totalCount = {summary.total_issues};
+
+      function applyFilters() {{
+        var query = searchInput ? searchInput.value.trim().toLowerCase() : '';
+        var visibleCount = 0;
+        document.querySelectorAll('[data-file-card]').forEach(function (card) {{
+          var rows = card.querySelectorAll('tr[data-severity]');
+          if (!rows.length) {{
+            card.hidden = activeSeverity !== 'all' || Boolean(activeRule) || Boolean(query);
+            return;
+          }}
+          var cardText = card.querySelector('h2') ? card.querySelector('h2').textContent.toLowerCase() : '';
+          var cardVisible = 0;
+          rows.forEach(function (row) {{
+            var sevOk = activeSeverity === 'all' || row.getAttribute('data-severity') === activeSeverity;
+            var ruleOk = !activeRule || row.getAttribute('data-rule') === activeRule;
+            var textOk = !query || cardText.indexOf(query) !== -1 || row.textContent.toLowerCase().indexOf(query) !== -1;
+            var show = sevOk && ruleOk && textOk;
+            row.hidden = !show;
+            if (show) {{
+              cardVisible += 1;
+              visibleCount += 1;
+            }}
+          }});
+          card.hidden = cardVisible === 0;
         }});
-        document.querySelectorAll('tr[data-severity]').forEach(function (row) {{
-          row.hidden = selected !== 'all' && row.getAttribute('data-severity') !== selected;
+        if (statusEl) {{
+          statusEl.textContent = 'Showing ' + visibleCount + ' of ' + totalCount + ' issue(s).';
+        }}
+      }}
+
+      document.querySelectorAll('[data-filter]').forEach(function (btn) {{
+        btn.addEventListener('click', function () {{
+          activeSeverity = btn.getAttribute('data-filter');
+          document.querySelectorAll('[data-filter]').forEach(function (other) {{
+            other.setAttribute('aria-pressed', String(other === btn));
+          }});
+          applyFilters();
         }});
       }});
-    }});
+
+      document.querySelectorAll('[data-rule-filter]').forEach(function (btn) {{
+        btn.addEventListener('click', function () {{
+          var ruleId = btn.getAttribute('data-rule-filter');
+          activeRule = activeRule === ruleId ? '' : ruleId;
+          document.querySelectorAll('[data-rule-filter]').forEach(function (other) {{
+            other.setAttribute('aria-pressed', String(other.getAttribute('data-rule-filter') === activeRule));
+          }});
+          applyFilters();
+        }});
+      }});
+
+      if (searchInput) {{
+        searchInput.addEventListener('input', applyFilters);
+      }}
+    }})();
   </script>
 </body>
 </html>

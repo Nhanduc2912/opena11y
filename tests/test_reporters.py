@@ -11,7 +11,7 @@ from opena11y.cli import main
 from opena11y.fixer import preview_fixes
 from opena11y.models import AuditSummary, FileReport, Issue, Severity
 from opena11y.parser import parse_html
-from opena11y.reporters import format_fix_diff_html, format_html, format_sarif
+from opena11y.reporters import format_fix_diff_html, format_github, format_html, format_sarif
 from opena11y.rules import RULES_REGISTRY, run_rules
 
 
@@ -78,6 +78,9 @@ class ReporterTests(unittest.TestCase):
         self.assertIn("OpenA11y Accessibility Report", html_report)
         self.assertIn("Issues by Rule", html_report)
         self.assertIn('data-filter="critical"', html_report)
+        self.assertIn('data-rule-filter="img-alt"', html_report)
+        self.assertIn('id="issue-search"', html_report)
+        self.assertIn('id="filter-status"', html_report)
         self.assertIn('href="#report-main"', html_report)
         # Ensure HTML snippets are escaped, not raw tags
         self.assertIn("&lt;img src=&quot;banner.png&quot;&gt;", html_report)
@@ -112,6 +115,59 @@ class ReporterTests(unittest.TestCase):
         # Self-audit: the generated HTML diff preview itself must have 0 accessibility issues
         issues = run_rules(parse_html(diff_html), "fix-diff.html", diff_html)
         self.assertEqual(issues, [])
+
+    def test_github_actions_annotations_and_escaping(self) -> None:
+        summary = AuditSummary(
+            files=[
+                FileReport(
+                    file_path="src\\pages,1:home.html",
+                    score=83,
+                    issues=[
+                        Issue(
+                            rule_id="img-alt",
+                            severity=Severity.CRITICAL,
+                            wcag="1.1.1 (Level A)",
+                            message="<img> missing alt\nline 2",
+                            suggestion="Add 100% descriptive alt.",
+                            file_path="src\\pages,1:home.html",
+                            line=4,
+                            column=5,
+                        ),
+                        Issue(
+                            rule_id="heading-empty",
+                            severity=Severity.MODERATE,
+                            wcag="1.3.1 / 2.4.6 (Level AA)",
+                            message="Heading <h2> is empty.",
+                            suggestion="Add text.",
+                            file_path="src\\pages,1:home.html",
+                            line=8,
+                            column=3,
+                        ),
+                        Issue(
+                            rule_id="custom-note",
+                            severity=Severity.MINOR,
+                            wcag="1.0.0",
+                            message="Minor note",
+                            suggestion="Check.",
+                            file_path="src\\pages,1:home.html",
+                            line=9,
+                            column=1,
+                        ),
+                    ],
+                )
+            ],
+            total_issues=3,
+            average_score=83,
+            counts_by_severity={"critical": 1, "serious": 0, "moderate": 1, "minor": 1},
+        )
+        gh = format_github(summary)
+        lines = gh.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].startswith("::error file=src/pages%2C1%3Ahome.html,line=4,col=5,title=OpenA11y img-alt"))
+        self.assertIn("missing alt%0Aline 2", lines[0])
+        self.assertIn("100%25 descriptive alt.", lines[0])
+        self.assertTrue(lines[1].startswith("::warning "))
+        self.assertTrue(lines[2].startswith("::notice "))
 
 
 if __name__ == "__main__":

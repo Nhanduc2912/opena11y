@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -27,6 +28,19 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("html-lang", out)
         self.assertIn("img-alt", out)
+
+        code_one, out_one = self._run("rules", "--rule", "color-contrast")
+        self.assertEqual(code_one, 0)
+        self.assertIn("WCAG: 1.4.3 (Level AA)", out_one)
+        self.assertIn("Fix:", out_one)
+
+        code_json, out_json = self._run("rules", "--format", "json")
+        self.assertEqual(code_json, 0)
+        parsed = json.loads(out_json)
+        self.assertTrue(any(item["rule_id"] == "label-content-name-mismatch" for item in parsed))
+
+        code_bad, _ = self._run("rules", "--rule", "nonexistent-rule")
+        self.assertEqual(code_bad, 2)
 
     def test_scan_good_page_passes(self) -> None:
         code, out = self._run("scan", str(EXAMPLES_DIR / "good_page.html"))
@@ -74,6 +88,27 @@ class CliTests(unittest.TestCase):
         code_bad, out_bad = self._run("scan", str(EXAMPLES_DIR / "good_page.html"), "--watch", "--interval", "0")
         self.assertEqual(code_bad, 2)
         self.assertIn("Error:", out_bad)
+
+    def test_scan_rule_filter_and_github_format(self) -> None:
+        code, out = self._run(
+            "scan",
+            str(EXAMPLES_DIR / "bad_page.html"),
+            "--rule",
+            "img-alt",
+            "--format",
+            "github",
+            "--fail-on",
+            "none",
+        )
+        self.assertEqual(code, 0)
+        lines = [line for line in out.strip().splitlines() if line]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("::error file="))
+        self.assertIn("img-alt", lines[0])
+
+        code_bad, out_bad = self._run("scan", str(EXAMPLES_DIR / "good_page.html"), "--rule", "does-not-exist")
+        self.assertEqual(code_bad, 2)
+        self.assertIn("Unknown rule ID", out_bad)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import time
 from pathlib import Path
 from typing import Sequence
@@ -13,6 +14,7 @@ from opena11y.fixer import fix_path, interactive_fix, preview_fixes
 from opena11y.models import AuditSummary, Severity
 from opena11y.reporters import (
     format_fix_diff_html,
+    format_github,
     format_html,
     format_json,
     format_markdown,
@@ -36,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan_cmd.add_argument("target", type=Path, help="HTML file or directory to scan.")
     scan_cmd.add_argument(
         "--format",
-        choices=["text", "json", "md", "sarif", "html"],
+        choices=["text", "json", "md", "sarif", "html", "github"],
         default="text",
         help="Output report format.",
     )
@@ -58,6 +60,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Path to .opena11y.json configuration file.",
+    )
+    scan_cmd.add_argument(
+        "--rule",
+        action="append",
+        default=[],
+        metavar="RULE_ID",
+        help="Run only the specified rule ID(s) (can be repeated).",
     )
     scan_cmd.add_argument(
         "--disable-rule",
@@ -114,7 +123,14 @@ def build_parser() -> argparse.ArgumentParser:
     fix_cmd.add_argument("--lang", default=None, help="Default language tag for missing <html lang>.")
     fix_cmd.add_argument("--config", type=Path, default=None, help="Path to .opena11y.json configuration file.")
 
-    subparsers.add_parser("rules", help="List all supported WCAG accessibility rules.")
+    rules_cmd = subparsers.add_parser("rules", help="List all supported WCAG accessibility rules.")
+    rules_cmd.add_argument("--rule", default=None, metavar="RULE_ID", help="Show full details for a single rule ID.")
+    rules_cmd.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format for rules (default: text).",
+    )
     return parser
 
 
@@ -135,7 +151,19 @@ def _render_scan_report(summary: AuditSummary, fmt: str) -> str:
         return format_sarif(summary)
     if fmt == "html":
         return format_html(summary)
+    if fmt == "github":
+        return format_github(summary)
     return format_text(summary)
+
+
+def _resolve_cli_disabled_rules(only_rules: list[str], disable_rules: list[str]) -> set[str]:
+    for rid in only_rules + disable_rules:
+        if rid not in RULES_REGISTRY:
+            raise ValueError(f"Unknown rule ID: {rid}")
+    disabled = set(disable_rules)
+    if only_rules:
+        disabled |= set(RULES_REGISTRY) - set(only_rules)
+    return disabled
 
 
 def _should_fail(counts: dict[str, int], threshold: str) -> bool:
@@ -152,11 +180,50 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "rules":
+        if args.rule:
+            rule = RULES_REGISTRY.get(args.rule)
+            if rule is None:
+                print(f"Error: Unknown rule ID: {args.rule}")
+                return 2
+            if args.format == "json":
+                print(json.dumps({
+                    "rule_id": rule.rule_id,
+                    "title": rule.title,
+                    "wcag": rule.wcag,
+                    "severity": rule.severity.value,
+                    "description": rule.description,
+                    "suggestion": rule.suggestion,
+                }, indent=2))
+                return 0
+            print(f"{rule.rule_id} [{rule.severity.value.upper()}] - {rule.title}")
+            print(f"  WCAG: {rule.wcag}")
+            print(f"  Why:  {rule.description}")
+            print(f"  Fix:  {rule.suggestion}")
+            return 0
+        if args.format == "json":
+            print(json.dumps([
+                {
+                    "rule_id": r.rule_id,
+                    "title": r.title,
+                    "wcag": r.wcag,
+                    "severity": r.severity.value,
+                    "description": r.description,
+                    "suggestion": r.suggestion,
+                }
+                for r in RULES_REGISTRY.values()
+            ], indent=2))
+            return 0
         for rule in RULES_REGISTRY.values():
-            print(f"{rule.rule_id:<20} [{rule.severity.value:<8}] WCAG {rule.wcag:<18} {rule.title}")
+            print(f"{rule.rule_id:<28} [{rule.severity.value:<8}] WCAG {rule.wcag:<18} {rule.title}")
         return 0
 
     if args.command == "scan":
+        try:
+            cli_disabled = _resolve_cli_disabled_rules(args.rule, args.disable_rule)
+        except ValueError as exc:
+            print(f"Error: {exc}")
+            return 2
+
         if args.watch:
             def _on_watch_result(summary: AuditSummary, changed: list[Path]) -> None:
                 stamp = time.strftime("%H:%M:%S")
@@ -175,7 +242,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 watch_path(
                     args.target,
                     config_path=args.config,
-                    disabled_rules=set(args.disable_rule),
+                    disabled_rules=cli_disabled,
                     ignore_patterns=tuple(args.ignore),
                     include_templates=True if args.templates else None,
                     interval=args.interval,
@@ -194,7 +261,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             summary = scan_path(
                 args.target,
                 config=cfg,
-                disabled_rules=set(args.disable_rule),
+                disabled_rules=cli_disabled,
                 ignore_patterns=tuple(args.ignore),
                 include_templates=True if args.templates else None,
             )
