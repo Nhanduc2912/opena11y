@@ -151,6 +151,37 @@ class TemplateAdapterTests(unittest.TestCase):
         vue_report = scan_file(vue)
         self.assertEqual([i.rule_id for i in vue_report.issues], ["aria-valid-role"])
 
+    def test_jsx_and_vue_dynamic_aria_and_boolean_bindings(self) -> None:
+        tsx = self.root / "Accordion.tsx"
+        tsx.write_text(
+            "export function Accordion({ isOpen, panelId, isMuted }) {\n"
+            "  return (\n"
+            "    <div>\n"
+            "      <button type=\"button\" aria-expanded={isOpen} aria-controls={panelId}>Details</button>\n"
+            "      <video autoPlay muted={false}></video>\n"
+            "      <video autoPlay muted={true}><track kind=\"captions\" src=\"/c.vtt\" srcLang=\"en\" /></video>\n"
+            "    </div>\n"
+            "  );\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tsx_report = scan_file(tsx)
+        self.assertEqual([(i.rule_id, i.line) for i in tsx_report.issues], [("media-autoplay", 5), ("media-captions", 5)])
+
+        vue = self.root / "Switch.vue"
+        vue.write_text(
+            "<template>\n"
+            "  <div>\n"
+            "    <div role=\"switch\" :aria-checked=\"enabled\" aria-label=\"Alerts\">Alerts</div>\n"
+            "    <button type=\"button\" :aria-expanded=\"open\">Toggle</button>\n"
+            "    <video :autoplay=\"true\" :muted=\"false\"></video>\n"
+            "  </div>\n"
+            "</template>\n",
+            encoding="utf-8",
+        )
+        vue_report = scan_file(vue)
+        self.assertEqual([(i.rule_id, i.line) for i in vue_report.issues], [("media-autoplay", 5), ("media-captions", 5)])
+
 
 if __name__ == "__main__":
     unittest.main()

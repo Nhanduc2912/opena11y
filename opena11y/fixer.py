@@ -22,16 +22,26 @@ _CONTENT_ATTR_RE = re.compile(
     r"(\bcontent\s*=\s*)(['\"])(.*?)\2",
     re.IGNORECASE | re.DOTALL,
 )
-_BAD_ZOOM_DIRECTIVE_RE = re.compile(
-    r"\b(?:user-scalable\s*=\s*(?:no|0)|maximum-scale\s*=\s*1(?:\.0+)?)\b",
-    re.IGNORECASE,
-)
+def _is_bad_zoom_directive(part: str) -> bool:
+    cleaned = part.strip().lower().replace(" ", "")
+    if "=" not in cleaned:
+        return False
+    key, val = cleaned.split("=", 1)
+    if key == "user-scalable" and val in {"no", "0", "false"}:
+        return True
+    if key == "maximum-scale":
+        try:
+            return float(val) < 2.0
+        except ValueError:
+            return False
+    return False
 
 
-def _strip_zoom_block(content: str) -> str:
+def _strip_zoom_block(content: str) -> tuple[str, bool]:
     parts = [part.strip() for part in content.split(",")]
-    kept = [part for part in parts if part and not _BAD_ZOOM_DIRECTIVE_RE.fullmatch(part)]
-    return ", ".join(kept)
+    kept = [part for part in parts if part and not _is_bad_zoom_directive(part)]
+    removed = any(_is_bad_zoom_directive(part) for part in parts if part)
+    return ", ".join(kept), removed
 
 
 def fix_html_text(html_text: str, file_path: str, default_lang: str = "en") -> tuple[str, list[FixChange]]:
@@ -71,8 +81,8 @@ def fix_html_text(html_text: str, file_path: str, default_lang: str = "en") -> t
         if not content_match:
             return match.group(0)
         orig_content = content_match.group(3)
-        cleaned = _strip_zoom_block(orig_content)
-        if cleaned == orig_content.strip() or not _BAD_ZOOM_DIRECTIVE_RE.search(orig_content):
+        cleaned, removed = _strip_zoom_block(orig_content)
+        if not removed:
             return match.group(0)
         line = updated[: match.start()].count("\n") + 1
         changes.append(FixChange(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -531,12 +532,29 @@ def check_landmark_main(root: HtmlNode, file_path: str, lines: list[str]) -> lis
     return []
 
 
+def _has_zoom_blocking_directive(content: str) -> bool:
+    for raw_part in re.split(r"[,;]", content):
+        part = raw_part.strip().lower().replace(" ", "")
+        if not part or "=" not in part:
+            continue
+        key, val = part.split("=", 1)
+        if key == "user-scalable" and val in {"no", "0", "false"}:
+            return True
+        if key == "maximum-scale":
+            try:
+                if float(val) < 2.0:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
 def check_meta_viewport_zoom(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     issues: list[Issue] = []
     for node in root.walk():
         if node.tag == "meta" and (node.attr("name") or "").strip().lower() == "viewport":
-            content = (node.attr("content") or "").lower().replace(" ", "")
-            if "user-scalable=no" in content or "user-scalable=0" in content or "maximum-scale=1" in content:
+            content = node.attr("content") or ""
+            if _has_zoom_blocking_directive(content):
                 issues.append(_make_issue("meta-viewport-zoom", "Viewport meta tag disables or restricts user zooming.", file_path, node.line, node.column, lines))
     return issues
 
@@ -776,6 +794,8 @@ def check_aria_valid_attr(root: HtmlNode, file_path: str, lines: list[str]) -> l
             allowed = ARIA_ENUM_VALUES.get(attr_name)
             if allowed is not None:
                 val_clean = (attr_val or "").strip().lower()
+                if val_clean == "dynamic":
+                    continue
                 if val_clean not in allowed:
                     issues.append(_make_issue(
                         "aria-valid-attr",

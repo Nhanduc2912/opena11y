@@ -84,15 +84,20 @@ def _extract_vue_template(source: str) -> str:
     def _replace_bind(match: re.Match[str]) -> str:
         attr_name = match.group(1).lower()
         val = match.group(3).strip()
-        if attr_name in {
-            "alt", "title", "aria-label", "aria-labelledby", "aria-describedby",
-            "for", "href", "src", "role", "autocomplete", "type",
+        if attr_name.startswith("aria-") or attr_name in {
+            "alt", "title", "for", "href", "src", "role", "autocomplete", "type", "id",
         }:
             # Preserve string literal if quoted inside binding, otherwise mark dynamic
             if (val.startswith("'") and val.endswith("'")) or (val.startswith('"') and val.endswith('"')):
                 literal = val[1:-1].replace('"', "&quot;")
                 return f'{attr_name}="{literal}"'
+            if attr_name.startswith("aria-") and val in ("true", "false"):
+                return f'{attr_name}="{val}"'
             return f'{attr_name}="dynamic"'
+        if attr_name in {"muted", "autoplay", "hidden"}:
+            if val in ("true", "'true'", '"true"'):
+                return f"{attr_name}{_preserve_newlines(match.group(0))}"
+            return _preserve_newlines(match.group(0))
         if attr_name == "tabindex" and val.lstrip("-").isdigit():
             return f'tabindex="{val}"'
         return _preserve_newlines(match.group(0))
@@ -238,6 +243,11 @@ def _normalize_jsx_attrs(raw_attrs: str) -> str:
                 css_decl = _extract_jsx_style_css(expr_strip)
                 if css_decl:
                     out.append(f'style="{css_decl}"{newlines}')
+                else:
+                    out.append(newlines)
+            elif mapped_name.lower() in {"muted", "autoplay", "hidden"} and expr_strip in ("true", "false"):
+                if expr_strip == "true":
+                    out.append(f"{mapped_name.lower()}{newlines}")
                 else:
                     out.append(newlines)
             elif mapped_name.lower().startswith("aria-") and expr_strip in ("true", "false"):

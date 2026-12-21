@@ -394,6 +394,16 @@ class RuleEngineTests(unittest.TestCase):
         svg_only_title = '<html lang="en"><head></head><body><main><svg role="img"><title>Icon</title></svg></main></body></html>'
         self.assertEqual(self._rule_ids(svg_only_title), ["page-title"])
 
+    def test_viewport_numeric_maximum_scale(self) -> None:
+        restricted = '<html lang="en"><head><title>VP</title><meta name="viewport" content="width=device-width, maximum-scale=1.5"></head><body><main>Ok</main></body></html>'
+        self.assertEqual(self._rule_ids(restricted), ["meta-viewport-zoom"])
+
+        allowed_high = '<html lang="en"><head><title>VP</title><meta name="viewport" content="width=device-width, maximum-scale=10"></head><body><main>Ok</main></body></html>'
+        self.assertEqual(self._rule_ids(allowed_high), [])
+
+        allowed_two = '<html lang="en"><head><title>VP</title><meta name="viewport" content="width=device-width, maximum-scale=2.0"></head><body><main>Ok</main></body></html>'
+        self.assertEqual(self._rule_ids(allowed_two), [])
+
 
 if __name__ == "__main__":
     unittest.main()
