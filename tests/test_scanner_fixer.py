@@ -93,6 +93,26 @@ class ScannerAndFixerTests(unittest.TestCase):
         self.assertIn('<html lang="es">', empty_lang.read_text(encoding="utf-8"))
         self.assertEqual(scan_path(empty_lang).total_issues, 0)
 
+    def test_fixer_normalizes_underscore_lang_and_respects_config(self) -> None:
+        underscore_lang = self.root / "underscore.html"
+        underscore_lang.write_text(
+            '<html lang="en_US"><head><title>Locale</title></head><body><main>Hi</main></body></html>',
+            encoding="utf-8",
+        )
+        changes = fix_path(underscore_lang, apply=True)
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0].rule_id, "html-lang-valid")
+        self.assertIn('<html lang="en-US">', underscore_lang.read_text(encoding="utf-8"))
+        self.assertEqual(scan_path(underscore_lang).total_issues, 0)
+
+        (self.root / ".opena11yignore").write_text("ignored.html\n", encoding="utf-8")
+        ignored = self.root / "ignored.html"
+        ignored.write_text("<html><head><title>Ignored</title></head><body><main>Hi</main></body></html>", encoding="utf-8")
+        disabled_changes = fix_path(self.root, apply=False, disabled_rules={"html-lang", "img-alt"})
+        self.assertEqual(disabled_changes, [])
+        all_changes = fix_path(self.root, apply=False)
+        self.assertTrue(all(Path(c.file_path).name != "ignored.html" for c in all_changes))
+
     def test_preview_fixes_and_interactive_fix(self) -> None:
         second = self.root / "second.html"
         second.write_text(

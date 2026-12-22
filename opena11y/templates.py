@@ -28,6 +28,11 @@ _JSX_ATTR_MAP = {
     "usemap": "usemap",
     "autoplay": "autoplay",
     "muted": "muted",
+    "disabled": "disabled",
+    "onclick": "onclick",
+    "onkeydown": "onkeydown",
+    "onkeyup": "onkeyup",
+    "onkeypress": "onkeypress",
 }
 
 _VUE_TEMPLATE_OPEN_RE = re.compile(r"<template(?:\s[^>]*)?>", re.IGNORECASE)
@@ -35,6 +40,10 @@ _VUE_TEMPLATE_CLOSE_RE = re.compile(r"</template\s*>", re.IGNORECASE)
 _VUE_BIND_ATTR_RE = re.compile(
     r"(?<!\S)(?:v-bind:|:)([a-zA-Z0-9_-]+)\s*=\s*(['\"])(.*?)\2",
     re.DOTALL,
+)
+_VUE_EVENT_ATTR_RE = re.compile(
+    r"(?<!\S)(?:v-on:|@)(click|keydown|keyup|keypress)(?:\.[a-zA-Z0-9_-]+)*\s*=\s*(['\"])(.*?)\2",
+    re.IGNORECASE | re.DOTALL,
 )
 _VUE_INTERPOLATION_RE = re.compile(r"\{\{.*?\}\}", re.DOTALL)
 
@@ -94,7 +103,7 @@ def _extract_vue_template(source: str) -> str:
             if attr_name.startswith("aria-") and val in ("true", "false"):
                 return f'{attr_name}="{val}"'
             return f'{attr_name}="dynamic"'
-        if attr_name in {"muted", "autoplay", "hidden"}:
+        if attr_name in {"muted", "autoplay", "hidden", "disabled", "readonly"}:
             if val in ("true", "'true'", '"true"'):
                 return f"{attr_name}{_preserve_newlines(match.group(0))}"
             return _preserve_newlines(match.group(0))
@@ -102,7 +111,12 @@ def _extract_vue_template(source: str) -> str:
             return f'tabindex="{val}"'
         return _preserve_newlines(match.group(0))
 
+    def _replace_event(match: re.Match[str]) -> str:
+        event_name = match.group(1).lower()
+        return f'on{event_name}="dynamic"{_preserve_newlines(match.group(0))}'
+
     normalized = _VUE_BIND_ATTR_RE.sub(_replace_bind, inner)
+    normalized = _VUE_EVENT_ATTR_RE.sub(_replace_event, normalized)
     normalized = _VUE_INTERPOLATION_RE.sub(
         lambda m: "dynamic" + _preserve_newlines(m.group(0)),
         normalized,
@@ -234,6 +248,8 @@ def _normalize_jsx_attrs(raw_attrs: str) -> str:
             newlines = _preserve_newlines(expr)
             if (expr_strip.startswith('"') and expr_strip.endswith('"')) or (
                 expr_strip.startswith("'") and expr_strip.endswith("'")
+            ) or (
+                expr_strip.startswith("`") and expr_strip.endswith("`") and "${" not in expr_strip
             ):
                 literal = expr_strip[1:-1].replace('"', "&quot;")
                 out.append(f'{mapped_name}="{literal}"{newlines}')
@@ -245,7 +261,7 @@ def _normalize_jsx_attrs(raw_attrs: str) -> str:
                     out.append(f'style="{css_decl}"{newlines}')
                 else:
                     out.append(newlines)
-            elif mapped_name.lower() in {"muted", "autoplay", "hidden"} and expr_strip in ("true", "false"):
+            elif mapped_name.lower() in {"muted", "autoplay", "hidden", "disabled", "readonly"} and expr_strip in ("true", "false"):
                 if expr_strip == "true":
                     out.append(f"{mapped_name.lower()}{newlines}")
                 else:

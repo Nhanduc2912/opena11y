@@ -278,11 +278,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             cfg = load_config(args.target, config_path=args.config)
             default_lang = args.lang or cfg.default_lang or "en"
             if args.interactive:
-                interactive_fix(args.target, default_lang=default_lang)
+                interactive_fix(args.target, default_lang=default_lang, config=cfg)
                 return 0
-            previews = preview_fixes(args.target, default_lang=default_lang)
+            previews = preview_fixes(args.target, default_lang=default_lang, config=cfg)
             if args.apply:
-                changes = fix_path(args.target, apply=True, default_lang=default_lang)
+                changes = fix_path(args.target, apply=True, default_lang=default_lang, config=cfg)
             else:
                 changes = [ch for preview in previews for ch in preview.changes]
         except (FileNotFoundError, ValueError) as exc:

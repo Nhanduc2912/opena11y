@@ -82,6 +82,18 @@ class ConfigAndIgnoreTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn('lang="es"', buf.getvalue())
 
+    def test_cli_fix_respects_ignore_and_disabled_rules(self) -> None:
+        (self.root / ".opena11yignore").write_text("legacy/**\n", encoding="utf-8")
+        (self.root / ".opena11y.json").write_text(
+            json.dumps({"rules": {"html-lang": "off"}}),
+            encoding="utf-8",
+        )
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = main(["fix", str(self.root), "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertIn("No safe auto-fixes needed.", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

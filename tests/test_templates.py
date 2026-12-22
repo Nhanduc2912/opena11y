@@ -182,6 +182,37 @@ class TemplateAdapterTests(unittest.TestCase):
         vue_report = scan_file(vue)
         self.assertEqual([(i.rule_id, i.line) for i in vue_report.issues], [("media-autoplay", 5), ("media-captions", 5)])
 
+    def test_jsx_and_vue_click_events_and_template_literals(self) -> None:
+        tsx = self.root / "Events.tsx"
+        tsx.write_text(
+            "export function Events({ go }) {\n"
+            "  return (\n"
+            "    <div>\n"
+            "      <div onClick={go}>Clickable div</div>\n"
+            "      <div role=\"button\" tabIndex={0} onClick={go}>Accessible div</div>\n"
+            "      <img src=\"/hero.png\" alt={`Hero image`} />\n"
+            "      <button type=\"button\" disabled={true}>Disabled</button>\n"
+            "    </div>\n"
+            "  );\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tsx_report = scan_file(tsx)
+        self.assertEqual([(i.rule_id, i.line) for i in tsx_report.issues], [("clickable-non-interactive", 4)])
+
+        vue = self.root / "ClickCard.vue"
+        vue.write_text(
+            "<template>\n"
+            "  <div>\n"
+            "    <span @click.stop=\"openModal\">Open</span>\n"
+            "    <button type=\"button\" :disabled=\"true\">Disabled</button>\n"
+            "  </div>\n"
+            "</template>\n",
+            encoding="utf-8",
+        )
+        vue_report = scan_file(vue)
+        self.assertEqual([(i.rule_id, i.line) for i in vue_report.issues], [("clickable-non-interactive", 3)])
+
 
 if __name__ == "__main__":
     unittest.main()

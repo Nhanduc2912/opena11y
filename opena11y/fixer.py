@@ -7,10 +7,12 @@ import re
 from pathlib import Path
 from typing import Callable
 
+from opena11y.config import OpenA11yConfig, load_config
 from opena11y.models import FileFixPreview, FixChange
 from opena11y.scanner import collect_html_files
 
 
+_BCP47_TAG_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$")
 _HTML_TAG_RE = re.compile(r"<html([^>]*)>", re.IGNORECASE)
 _LANG_ATTR_RE = re.compile(r"\blang\s*=\s*(['\"])(.*?)\1", re.IGNORECASE | re.DOTALL)
 _IMG_NO_ALT_RE = re.compile(r"<img(?![^>]*\balt\s*=)([^>]*?)(/?)>", re.IGNORECASE)
@@ -44,8 +46,14 @@ def _strip_zoom_block(content: str) -> tuple[str, bool]:
     return ", ".join(kept), removed
 
 
-def fix_html_text(html_text: str, file_path: str, default_lang: str = "en") -> tuple[str, list[FixChange]]:
+def fix_html_text(
+    html_text: str,
+    file_path: str,
+    default_lang: str = "en",
+    disabled_rules: set[str] | frozenset[str] | None = None,
+) -> tuple[str, list[FixChange]]:
     """Apply safe, non-destructive accessibility fixes to HTML text."""
+    disabled = set(disabled_rules or ())
     changes: list[FixChange] = []
     updated = html_text
 
@@ -54,6 +62,8 @@ def fix_html_text(html_text: str, file_path: str, default_lang: str = "en") -> t
         line = updated[: match.start()].count("\n") + 1
         lang_match = _LANG_ATTR_RE.search(attrs)
         if lang_match is None:
+            if "html-lang" in disabled:
+                return match.group(0)
             changes.append(FixChange(
                 file_path=file_path,
                 rule_id="html-lang",
@@ -61,7 +71,10 @@ def fix_html_text(html_text: str, file_path: str, default_lang: str = "en") -> t
                 description=f'Added lang="{default_lang}" to <html>.',
             ))
             return f'<html lang="{default_lang}"{attrs}>'
-        if not lang_match.group(2).strip():
+        raw_lang = lang_match.group(2)
+        if not raw_lang.strip():
+            if "html-lang" in disabled:
+                return match.group(0)
             quote = lang_match.group(1)
             new_attrs = attrs[: lang_match.start(2)] + default_lang + attrs[lang_match.end(2) :]
             changes.append(FixChange(
@@ -71,6 +84,17 @@ def fix_html_text(html_text: str, file_path: str, default_lang: str = "en") -> t
                 description=f'Updated empty lang={quote}{quote} to lang="{default_lang}" on <html>.',
             ))
             return f"<html{new_attrs}>"
+        if "_" in raw_lang and "html-lang-valid" not in disabled:
+            normalized = raw_lang.strip().replace("_", "-")
+            if _BCP47_TAG_RE.match(normalized):
+                new_attrs = attrs[: lang_match.start(2)] + normalized + attrs[lang_match.end(2) :]
+                changes.append(FixChange(
+                    file_path=file_path,
+                    rule_id="html-lang-valid",
+                    line=line,
+                    description=f'Normalized lang="{raw_lang.strip()}" to BCP 47 tag "{normalized}" on <html>.',
+                ))
+                return f"<html{new_attrs}>"
         return match.group(0)
 
     updated = _HTML_TAG_RE.sub(_fix_html_lang, updated, count=1)
@@ -99,7 +123,8 @@ def fix_html_text(html_text: str, file_path: str, default_lang: str = "en") -> t
         )
         return f"<meta{new_attrs}>"
 
-    updated = _VIEWPORT_META_RE.sub(_fix_viewport, updated)
+    if "meta-viewport-zoom" not in disabled:
+        updated = _VIEWPORT_META_RE.sub(_fix_viewport, updated)
 
     def _add_alt(match: re.Match[str]) -> str:
         line = updated[: match.start()].count("\n") + 1
@@ -113,7 +138,8 @@ def fix_html_text(html_text: str, file_path: str, default_lang: str = "en") -> t
         closing = match.group(2)
         return f'<img{attrs} alt=""{closing}>'
 
-    updated = _IMG_NO_ALT_RE.sub(_add_alt, updated)
+    if "img-alt" not in disabled:
+        updated = _IMG_NO_ALT_RE.sub(_add_alt, updated)
     return updated, changes
 
 
@@ -130,12 +156,31 @@ def build_unified_diff(original: str, updated: str, file_path: str) -> str:
     return "\n".join(diff_lines)
 
 
-def preview_fixes(target: Path, default_lang: str = "en") -> list[FileFixPreview]:
+def preview_fixes(
+    target: Path,
+    default_lang: str = "en",
+    config: OpenA11yConfig | None = None,
+    disabled_rules: set[str] | frozenset[str] | None = None,
+    ignore_patterns: tuple[str, ...] = (),
+) -> list[FileFixPreview]:
     """Collect proposed safe fixes and unified diffs without writing to disk."""
+    target = Path(target)
+    resolved_cfg = config if config is not None else load_config(target)
+    merged_disabled = set(resolved_cfg.disabled_rules)
+    if disabled_rules:
+        merged_disabled.update(disabled_rules)
+    merged_ignores = resolved_cfg.ignore_patterns + tuple(ignore_patterns)
+    base_dir = resolved_cfg.base_dir or (target if target.is_dir() else target.parent)
+
     previews: list[FileFixPreview] = []
-    for file_path in collect_html_files(target):
+    for file_path in collect_html_files(target, ignore_patterns=merged_ignores, base_dir=base_dir):
         original = file_path.read_text(encoding="utf-8", errors="replace")
-        updated, changes = fix_html_text(original, str(file_path), default_lang=default_lang)
+        updated, changes = fix_html_text(
+            original,
+            str(file_path),
+            default_lang=default_lang,
+            disabled_rules=merged_disabled,
+        )
         if not changes:
             continue
         diff_text = build_unified_diff(original, updated, str(file_path))
@@ -149,10 +194,23 @@ def preview_fixes(target: Path, default_lang: str = "en") -> list[FileFixPreview
     return previews
 
 
-def fix_path(target: Path, apply: bool = False, default_lang: str = "en") -> list[FixChange]:
+def fix_path(
+    target: Path,
+    apply: bool = False,
+    default_lang: str = "en",
+    config: OpenA11yConfig | None = None,
+    disabled_rules: set[str] | frozenset[str] | None = None,
+    ignore_patterns: tuple[str, ...] = (),
+) -> list[FixChange]:
     """Preview or apply safe accessibility fixes across a file or directory."""
     all_changes: list[FixChange] = []
-    for preview in preview_fixes(target, default_lang=default_lang):
+    for preview in preview_fixes(
+        target,
+        default_lang=default_lang,
+        config=config,
+        disabled_rules=disabled_rules,
+        ignore_patterns=ignore_patterns,
+    ):
         if apply:
             Path(preview.file_path).write_text(preview.updated_text, encoding="utf-8")
         all_changes.extend(preview.changes)
@@ -164,9 +222,18 @@ def interactive_fix(
     default_lang: str = "en",
     input_fn: Callable[[str], str] = input,
     output_fn: Callable[[str], None] = print,
+    config: OpenA11yConfig | None = None,
+    disabled_rules: set[str] | frozenset[str] | None = None,
+    ignore_patterns: tuple[str, ...] = (),
 ) -> list[FixChange]:
     """Interactively review unified diffs per file and apply approved fixes."""
-    previews = preview_fixes(target, default_lang=default_lang)
+    previews = preview_fixes(
+        target,
+        default_lang=default_lang,
+        config=config,
+        disabled_rules=disabled_rules,
+        ignore_patterns=ignore_patterns,
+    )
     applied: list[FixChange] = []
     apply_all = False
 
