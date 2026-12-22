@@ -405,6 +405,54 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="When aria-label replaces visible button or link text without including it, speech-input users cannot activate the control by name.",
         suggestion="Ensure aria-label starts with or includes the visible label text verbatim.",
     ),
+    "clickable-non-interactive": RuleInfo(
+        rule_id="clickable-non-interactive",
+        title="Clickable elements must be keyboard-accessible interactive controls",
+        wcag="4.1.2 / 2.1.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Adding click handlers to non-interactive elements (like <div> or <span>) without a role and tabindex excludes keyboard and screen-reader users.",
+        suggestion="Use a native <button> or <a> element, or add an interactive role and tabindex=\"0\" with keyboard support.",
+    ),
+    "dialog-name": RuleInfo(
+        rule_id="dialog-name",
+        title="Dialogs must have an accessible name",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Screen-reader users need a title or label announced when focus enters a dialog or modal.",
+        suggestion="Add aria-label or aria-labelledby pointing to the dialog heading.",
+    ),
+    "list-structure": RuleInfo(
+        rule_id="list-structure",
+        title="Lists must only directly contain list items",
+        wcag="1.3.1 (Level A)",
+        severity=Severity.MODERATE,
+        description="Invalid elements inside <ul>/<ol> or orphaned <li> elements break list item counts and navigation in screen readers.",
+        suggestion="Ensure <ul> and <ol> only directly contain <li> elements, and <li> is nested inside <ul>, <ol>, or <menu>.",
+    ),
+    "object-alt": RuleInfo(
+        rule_id="object-alt",
+        title="Embedded <object> elements must have alternative text",
+        wcag="1.1.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Non-text <object> embeds without accessible labels or fallback text cannot be perceived by screen-reader users.",
+        suggestion="Add aria-label, aria-labelledby, title, or descriptive fallback content inside <object>.",
+    ),
+    "no-marquee-blink": RuleInfo(
+        rule_id="no-marquee-blink",
+        title="Avoid deprecated <marquee> and <blink> elements",
+        wcag="2.2.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Continuously moving or blinking content distracts users and cannot be paused or stopped reliably.",
+        suggestion="Remove <marquee>/<blink> elements and use static text or CSS transitions respecting prefers-reduced-motion.",
+    ),
+    "input-image-alt": RuleInfo(
+        rule_id="input-image-alt",
+        title="Image submit buttons must have alternative text",
+        wcag="1.1.1 / 4.1.2 (Level A)",
+        severity=Severity.CRITICAL,
+        description="<input type=\"image\"> acts as both an image and a button; without alt text its action is unknown.",
+        suggestion="Add a non-empty alt=\"...\" attribute describing the button's action.",
+    ),
 }
 
 
@@ -586,9 +634,31 @@ def check_link_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Is
 def check_button_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     issues: list[Issue] = []
     for node in root.walk():
+        if _is_hidden_subtree(node):
+            continue
         if node.tag == "button":
             if not _has_accessible_name(node):
                 issues.append(_make_issue("button-name", "<button> element has no discernible text or aria-label.", file_path, node.line, node.column, lines))
+        elif node.tag == "input":
+            input_type = (node.attr("type") or "").strip().lower()
+            if input_type in {"button", "submit", "reset"}:
+                has_aria_or_title = bool(
+                    (node.attr("aria-label") or "").strip()
+                    or (node.attr("aria-labelledby") or "").strip()
+                    or (node.attr("title") or "").strip()
+                )
+                val = node.attr("value")
+                has_value = bool((val or "").strip())
+                # <input type="button"> always needs an explicit value/label; submit/reset fail if value="" is explicitly empty
+                if not has_aria_or_title and ((input_type == "button" and not has_value) or (node.has_attr("value") and not has_value)):
+                    issues.append(_make_issue(
+                        "button-name",
+                        f"<input type=\"{input_type}\"> button has no discernible value or aria-label.",
+                        file_path,
+                        node.line,
+                        node.column,
+                        lines,
+                    ))
     return issues
 
 
@@ -1920,11 +1990,180 @@ def check_label_content_name_mismatch(root: HtmlNode, file_path: str, lines: lis
     return issues
 
 
+_CLICKABLE_NATIVE_TAGS = frozenset({
+    "a", "area", "button", "details", "input", "label", "select", "summary", "textarea",
+})
+_CLICKABLE_INTERACTIVE_ROLES = _INTERACTIVE_ROLES | frozenset({
+    "gridcell", "menuitemcheckbox", "menuitemradio", "option", "treeitem",
+})
+
+
+def check_clickable_non_interactive(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        if not node.has_attr("onclick"):
+            continue
+        if node.tag in _CLICKABLE_NATIVE_TAGS:
+            continue
+        raw_role = (node.attr("role") or "").strip().lower()
+        primary_role = raw_role.split()[0] if raw_role else ""
+        has_interactive_role = primary_role in _CLICKABLE_INTERACTIVE_ROLES
+        is_focusable = False
+        if node.has_attr("tabindex"):
+            try:
+                is_focusable = int((node.attr("tabindex") or "").strip()) >= 0
+            except ValueError:
+                is_focusable = False
+        if not has_interactive_role or not is_focusable:
+            issues.append(_make_issue(
+                "clickable-non-interactive",
+                f"Non-interactive <{node.tag}> has an onclick handler without an interactive role and keyboard tabindex.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_dialog_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if _is_hidden_subtree(node):
+            continue
+        raw_role = (node.attr("role") or "").strip().lower().split()
+        is_dialog = node.tag == "dialog" or any(r in {"dialog", "alertdialog"} for r in raw_role)
+        if not is_dialog:
+            continue
+        has_name = bool(
+            (node.attr("aria-label") or "").strip()
+            or (node.attr("aria-labelledby") or "").strip()
+            or (node.attr("title") or "").strip()
+        )
+        if not has_name:
+            issues.append(_make_issue(
+                "dialog-name",
+                f"Dialog <{node.tag}> is missing an accessible name (aria-label, aria-labelledby, or title).",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_list_structure(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if _is_hidden_subtree(node):
+            continue
+        node_role = (node.attr("role") or "").strip().lower().split()
+        if node.tag in {"ul", "ol"}:
+            if any(r in {"presentation", "none"} for r in node_role) or (node_role and "list" not in node_role):
+                continue
+            for child in node.children:
+                if child.tag.startswith("#") or _is_hidden_node(child):
+                    continue
+                child_role = (child.attr("role") or "").strip().lower().split()
+                if child.tag in {"li", "script", "template"} or any(r in {"listitem", "presentation", "none"} for r in child_role):
+                    continue
+                issues.append(_make_issue(
+                    "list-structure",
+                    f"<{node.tag}> contains invalid direct child <{child.tag}>; only <li> elements are allowed.",
+                    file_path,
+                    child.line,
+                    child.column,
+                    lines,
+                ))
+        elif node.tag == "li":
+            if any(r in {"presentation", "none"} for r in node_role):
+                continue
+            parent = node.parent
+            parent_role = (parent.attr("role") or "").strip().lower().split() if parent is not None else []
+            valid_parent = parent is not None and (
+                parent.tag in {"ul", "ol", "menu"} or "list" in parent_role
+            )
+            if not valid_parent:
+                issues.append(_make_issue(
+                    "list-structure",
+                    "<li> element is not directly inside a <ul>, <ol>, or <menu> list container.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+    return issues
+
+
+def check_object_alt(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "object" or _is_hidden_subtree(node):
+            continue
+        role_tokens = (node.attr("role") or "").strip().lower().split()
+        if any(r in {"presentation", "none"} for r in role_tokens):
+            continue
+        if not _has_accessible_name(node):
+            issues.append(_make_issue(
+                "object-alt",
+                "<object> element is missing alternative text or an accessible label.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_no_marquee_blink(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag in {"marquee", "blink"} and not _is_hidden_subtree(node):
+            issues.append(_make_issue(
+                "no-marquee-blink",
+                f"Deprecated <{node.tag}> element produces distracting motion that users cannot pause.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_input_image_alt(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "input" or _is_hidden_subtree(node):
+            continue
+        if (node.attr("type") or "").strip().lower() != "image":
+            continue
+        has_name = bool(
+            (node.attr("alt") or "").strip()
+            or (node.attr("aria-label") or "").strip()
+            or (node.attr("aria-labelledby") or "").strip()
+            or (node.attr("title") or "").strip()
+        )
+        if not has_name:
+            issues.append(_make_issue(
+                "input-image-alt",
+                '<input type="image"> button is missing non-empty alt text.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
     "html-lang-valid": check_html_lang_valid,
     "page-title": check_page_title,
     "img-alt": check_img_alt,
+    "input-image-alt": check_input_image_alt,
+    "object-alt": check_object_alt,
     "form-label": check_form_label,
     "heading-order": check_heading_order,
     "heading-empty": check_heading_empty,
@@ -1932,11 +2171,15 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "button-name": check_button_name,
     "label-content-name-mismatch": check_label_content_name_mismatch,
     "nested-interactive": check_nested_interactive,
+    "clickable-non-interactive": check_clickable_non_interactive,
+    "dialog-name": check_dialog_name,
     "landmark-main": check_landmark_main,
     "landmark-nesting": check_landmark_nesting,
     "landmark-unique": check_landmark_unique,
+    "list-structure": check_list_structure,
     "meta-viewport-zoom": check_meta_viewport_zoom,
     "meta-refresh": check_meta_refresh,
+    "no-marquee-blink": check_no_marquee_blink,
     "duplicate-id": check_duplicate_id,
     "iframe-title": check_iframe_title,
     "media-captions": check_media_captions,

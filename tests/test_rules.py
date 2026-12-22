@@ -515,6 +515,62 @@ class RuleEngineTests(unittest.TestCase):
             [("color-contrast", 18), ("target-size", 21)],
         )
 
+    def test_phase8_wcag_rules(self) -> None:
+        from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
+
+        self.assertEqual(set(RULES_REGISTRY.keys()), set(ALL_RULE_CHECKS.keys()))
+
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 8 Rules</title></head>
+        <body>
+          <main>
+            <div onclick="openMenu()">Open menu</div>
+            <dialog id="d1"><p>Are you sure?</p></dialog>
+            <div role="alertdialog"><p>Alert</p></div>
+            <ul>
+              <div>Not a list item</div>
+              <li>Item 1</li>
+            </ul>
+            <li>Orphan item</li>
+            <object data="chart.svg"></object>
+            <marquee>Breaking news</marquee>
+            <input type="image" src="go.png">
+            <input type="button">
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("clickable-non-interactive"), 1)
+        self.assertEqual(found.count("dialog-name"), 2)
+        self.assertEqual(found.count("list-structure"), 2)
+        self.assertEqual(found.count("object-alt"), 1)
+        self.assertEqual(found.count("no-marquee-blink"), 1)
+        self.assertEqual(found.count("input-image-alt"), 1)
+        self.assertEqual(found.count("button-name"), 1)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 8 Pass</title></head>
+        <body>
+          <main>
+            <div role="button" tabindex="0" onclick="openMenu()">Open menu</div>
+            <dialog aria-label="Confirmation"><p>Confirmed</p></dialog>
+            <h2 id="alert-h">Notice</h2>
+            <div role="alertdialog" aria-labelledby="alert-h"><p>Saved</p></div>
+            <ul>
+              <li>First</li>
+              <li>Second</li>
+            </ul>
+            <object data="chart.svg" aria-label="Monthly attendance chart"></object>
+            <input type="image" src="go.png" alt="Submit search">
+            <input type="button" value="Reset filters">
+            <input type="submit">
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
 
 if __name__ == "__main__":
     unittest.main()
