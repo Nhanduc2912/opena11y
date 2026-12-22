@@ -5,15 +5,15 @@
 Many community websites, open-source docs, and educational portals miss basic accessibility requirements (missing `alt` text, unlabeled form inputs, skipped headings, disabled zoom, low contrast, missing ARIA attributes, or missing `lang` attributes). OpenA11y runs in milliseconds with Python's standard library—no headless browser required—to catch issues early, explain *why* they matter, and help fix them.
 
 ## Features
-- **33 WCAG 2.1/2.2 Rules**:
-  - Document & Navigation: `html-lang`, `html-lang-valid`, `page-title`, `landmark-main`, `landmark-nesting`, `landmark-unique`, `heading-order`, `heading-empty`, `skip-link`, `meta-viewport-zoom`, `meta-refresh`, `duplicate-id`, `tabindex-positive`.
-  - Media, Forms & Interaction: `img-alt`, `svg-img-alt`, `form-label`, `autocomplete-valid`, `link-name`, `button-name`, `label-content-name-mismatch`, `nested-interactive`, `iframe-title`, `media-captions`, `media-autoplay`, `table-headers`.
-  - ARIA, Contrast & WCAG 2.2 CSS: `aria-valid-attr`, `aria-required-attr`, `aria-valid-role`, `aria-reference-exists`, `aria-hidden-focus`, `color-contrast`, `target-size`, `focus-appearance` (supports hex, `rgb()`/`rgba()`, `hsl()`/`hsla()`, `hwb()`, `oklab()`, `oklch()`, `color-mix()`, `currentcolor`, element `opacity`, all 148 CSS named colors, alpha compositing, CSS custom properties `var(--token)` with fallbacks, inline styles, `<style>` rules, and local `<link rel="stylesheet">` / `@import` files).
+- **39 WCAG 2.1/2.2 Rules**:
+  - Document & Navigation: `html-lang`, `html-lang-valid`, `page-title`, `landmark-main`, `landmark-nesting`, `landmark-unique`, `list-structure`, `heading-order`, `heading-empty`, `skip-link`, `meta-viewport-zoom`, `meta-refresh`, `no-marquee-blink`, `duplicate-id`, `tabindex-positive`.
+  - Media, Forms & Interaction: `img-alt`, `input-image-alt`, `object-alt`, `svg-img-alt`, `form-label`, `autocomplete-valid`, `link-name`, `button-name`, `label-content-name-mismatch`, `nested-interactive`, `clickable-non-interactive`, `dialog-name`, `iframe-title`, `media-captions`, `media-autoplay`, `table-headers`.
+  - ARIA, Contrast & WCAG 2.2 CSS: `aria-valid-attr`, `aria-required-attr`, `aria-valid-role`, `aria-reference-exists`, `aria-hidden-focus`, `color-contrast`, `target-size`, `focus-appearance` (supports hex, `rgb()`/`rgba()`, `hsl()`/`hsla()`, `hwb()`, `oklab()`, `oklch()`, `color-mix()`, `currentcolor`, element `opacity`, all 148 CSS named colors, alpha compositing, `background` shorthand, `calc()` lengths, CSS custom properties `var(--token)` with fallbacks, descendant/child/multi-class/attribute selectors, `@media (prefers-color-scheme: dark)` / `@keyframes` scoping, inline styles, `<style>` rules, and local `<link rel="stylesheet">` / `@import` files).
 - **Watch Mode**: Re-scan HTML, templates, and CSS files automatically during local development with `--watch`.
-- **Actionable Reports**: Output in `text`, `json`, `md` (Markdown), `sarif` (SARIF v2.1.0 for GitHub Code Scanning), `github` (GitHub Actions workflow annotations), or self-contained `html` (with severity, rule, and search filters) with `--output`.
-- **Framework Template Support**: Scan `.jsx`, `.tsx`, and `.vue` components directly or across directories via `--templates`.
+- **Actionable Reports**: Output in `text`, `json`, `md` (Markdown), `sarif` (SARIF v2.1.0 for GitHub Code Scanning), `github` (GitHub Actions workflow annotations), `junit` (JUnit XML for GitLab/Jenkins/CircleCI), or self-contained `html` (with severity, rule, and search filters) with `--output`.
+- **Framework Template Support**: Scan `.jsx`, `.tsx`, and `.vue` components directly or across directories via `--templates` (including `onClick`/`@click` event normalization and static template literals).
 - **Project Configuration**: Customize rules, thresholds, and exclusions using `.opena11y.json` and `.opena11yignore`.
-- **Safe Auto-Fix & Diff Previews**: Preview (`--dry-run`, `--diff`, `--format html -o diff.html`), review step-by-step (`--interactive`), or apply (`--apply`) non-destructive fixes (`html-lang`, `img-alt`, `meta-viewport-zoom`).
+- **Safe Auto-Fix & Diff Previews**: Preview (`--dry-run`, `--diff`, `--format html -o diff.html`), review step-by-step (`--interactive`), or apply (`--apply`) non-destructive fixes (`html-lang`, `html-lang-valid` underscore normalization, `img-alt`, `meta-viewport-zoom`) while honoring `.opena11y.json` and `.opena11yignore`.
 - **CI-Ready**: Pre-commit hook (`.pre-commit-hooks.yaml`), GitHub Actions workflow template (`examples/ci/opena11y-workflow.yml`), and configurable `--fail-on` severity gates.
 
 ## Quick Start
@@ -27,13 +27,15 @@ python -m opena11y scan src/ --templates --watch
 # Include JSX, TSX, and Vue templates and write a visual HTML report
 python -m opena11y scan src/ --templates --format html --output a11y-report.html
 
-# Generate SARIF v2.1.0 or GitHub Actions annotations for CI
+# Generate SARIF v2.1.0, GitHub Actions annotations, or JUnit XML for CI
 python -m opena11y scan . --format sarif --output opena11y.sarif
 python -m opena11y scan . --format github
+python -m opena11y scan . --format junit --output opena11y-junit.xml
 
-# Focus on specific rule(s) or inspect a rule's details
+# Focus on specific rule(s) or filter the rule catalog
 python -m opena11y scan examples/ --rule color-contrast --rule target-size
 python -m opena11y rules --rule color-contrast
+python -m opena11y rules --severity critical --wcag 1.1.1
 
 # Preview safe auto-fixes (text, unified diff, or accessible HTML diff)
 python -m opena11y fix examples/bad_page.html --dry-run

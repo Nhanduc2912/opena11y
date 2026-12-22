@@ -43,3 +43,9 @@
 - [x] New WCAG 2.1/2.2 rules: `html-lang-valid`, `aria-hidden-focus`, `nested-interactive`, `heading-empty`, and `label-content-name-mismatch`
 - [x] Numeric `maximum-scale` viewport parsing/fixing and dynamic ARIA/boolean JSX & Vue bindings
 - [x] GitHub Actions workflow annotations (`--format github`), `--rule` filtering / `rules --rule` inspection, and interactive HTML rule + search filters
+
+## Phase 8: Selector Specificity, Interaction/Structure Rules & JUnit CI (Complete)
+- [x] CSS `background` shorthand extraction, `calc()` length parsing, `@media (prefers-color-scheme: dark)` / `@keyframes` scoping, and descendant/child/multi-class/attribute selector matching
+- [x] New WCAG 2.1/2.2 rules: `clickable-non-interactive`, `dialog-name`, `list-structure`, `object-alt`, `no-marquee-blink`, `input-image-alt`, plus `<input type="button">` checks in `button-name`
+- [x] JSX/Vue click & keyboard event normalization, static template literals, underscore `lang` tag auto-fix, and `.opena11yignore`/`.opena11y.json` support in `fix`
+- [x] JUnit XML reporter (`--format junit`) and `--severity` / `--wcag` filters on `opena11y rules`
