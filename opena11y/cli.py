@@ -17,6 +17,7 @@ from opena11y.reporters import (
     format_github,
     format_html,
     format_json,
+    format_junit,
     format_markdown,
     format_sarif,
     format_text,
@@ -38,7 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan_cmd.add_argument("target", type=Path, help="HTML file or directory to scan.")
     scan_cmd.add_argument(
         "--format",
-        choices=["text", "json", "md", "sarif", "html", "github"],
+        choices=["text", "json", "md", "sarif", "html", "github", "junit"],
         default="text",
         help="Output report format.",
     )
@@ -126,6 +127,18 @@ def build_parser() -> argparse.ArgumentParser:
     rules_cmd = subparsers.add_parser("rules", help="List all supported WCAG accessibility rules.")
     rules_cmd.add_argument("--rule", default=None, metavar="RULE_ID", help="Show full details for a single rule ID.")
     rules_cmd.add_argument(
+        "--severity",
+        choices=["critical", "serious", "moderate", "minor"],
+        default=None,
+        help="Filter rules by severity level.",
+    )
+    rules_cmd.add_argument(
+        "--wcag",
+        default=None,
+        metavar="QUERY",
+        help="Filter rules by WCAG criterion or level (e.g. '2.5' or 'Level AA').",
+    )
+    rules_cmd.add_argument(
         "--format",
         choices=["text", "json"],
         default="text",
@@ -153,6 +166,8 @@ def _render_scan_report(summary: AuditSummary, fmt: str) -> str:
         return format_html(summary)
     if fmt == "github":
         return format_github(summary)
+    if fmt == "junit":
+        return format_junit(summary)
     return format_text(summary)
 
 
@@ -200,6 +215,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"  Why:  {rule.description}")
             print(f"  Fix:  {rule.suggestion}")
             return 0
+        filtered_rules = [
+            r
+            for r in RULES_REGISTRY.values()
+            if (args.severity is None or r.severity.value == args.severity)
+            and (args.wcag is None or args.wcag.strip().lower() in r.wcag.lower())
+        ]
         if args.format == "json":
             print(json.dumps([
                 {
@@ -210,10 +231,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "description": r.description,
                     "suggestion": r.suggestion,
                 }
-                for r in RULES_REGISTRY.values()
+                for r in filtered_rules
             ], indent=2))
             return 0
-        for rule in RULES_REGISTRY.values():
+        for rule in filtered_rules:
             print(f"{rule.rule_id:<28} [{rule.severity.value:<8}] WCAG {rule.wcag:<18} {rule.title}")
         return 0
 

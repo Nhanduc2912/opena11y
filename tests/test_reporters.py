@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from opena11y.cli import main
 from opena11y.fixer import preview_fixes
 from opena11y.models import AuditSummary, FileReport, Issue, Severity
 from opena11y.parser import parse_html
-from opena11y.reporters import format_fix_diff_html, format_github, format_html, format_sarif
+from opena11y.reporters import format_fix_diff_html, format_github, format_html, format_junit, format_sarif
 from opena11y.rules import RULES_REGISTRY, run_rules
 
 
@@ -168,6 +169,30 @@ class ReporterTests(unittest.TestCase):
         self.assertIn("100%25 descriptive alt.", lines[0])
         self.assertTrue(lines[1].startswith("::warning "))
         self.assertTrue(lines[2].startswith("::notice "))
+
+    def test_junit_xml_output_and_cli_format(self) -> None:
+        junit_raw = format_junit(self._sample_summary())
+        root = ET.fromstring(junit_raw)
+        self.assertEqual(root.tag, "testsuites")
+        self.assertEqual(root.attrib["tests"], "3")
+        self.assertEqual(root.attrib["failures"], "2")
+
+        suites = root.findall("testsuite")
+        self.assertEqual(len(suites), 2)
+        self.assertEqual(suites[0].attrib["name"], "examples/bad_page.html")
+        self.assertEqual(suites[0].attrib["failures"], "2")
+        self.assertEqual(suites[1].attrib["failures"], "0")
+        failures = suites[0].findall(".//failure")
+        self.assertEqual(len(failures), 2)
+        self.assertEqual(failures[0].attrib["type"], "critical")
+
+        examples = Path(__file__).resolve().parent.parent / "examples"
+        with tempfile.TemporaryDirectory() as tmp:
+            junit_out = Path(tmp) / "junit.xml"
+            code = main(["scan", str(examples), "--format", "junit", "--fail-on", "none", "-o", str(junit_out)])
+            self.assertEqual(code, 0)
+            parsed = ET.fromstring(junit_out.read_text(encoding="utf-8"))
+            self.assertEqual(parsed.attrib["failures"], "10")
 
 
 if __name__ == "__main__":

@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import re
+import xml.etree.ElementTree as ET
 from pathlib import PurePosixPath
 
 from opena11y import __version__
@@ -142,6 +144,79 @@ def format_github(summary: AuditSummary) -> str:
                 f"::{level} file={file_uri},line={max(1, issue.line)},col={max(1, issue.column)},title={title}::{msg}"
             )
     return "\n".join(lines)
+
+
+_XML_INVALID_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _xml_safe(value: str) -> str:
+    return _XML_INVALID_CTRL_RE.sub("", value)
+
+
+def format_junit(summary: AuditSummary) -> str:
+    """Format an AuditSummary as JUnit XML for CI platforms (GitLab, Jenkins, CircleCI)."""
+    total_tests = 0
+    total_failures = 0
+    root = ET.Element("testsuites", {"name": "OpenA11y"})
+
+    for report in summary.files:
+        norm_path = _xml_safe(_normalize_uri(report.file_path))
+        failures = len(report.issues)
+        tests = max(1, failures)
+        total_tests += tests
+        total_failures += failures
+
+        suite = ET.SubElement(
+            root,
+            "testsuite",
+            {
+                "name": norm_path,
+                "tests": str(tests),
+                "failures": str(failures),
+                "errors": "0",
+            },
+        )
+        if not report.issues:
+            ET.SubElement(
+                suite,
+                "testcase",
+                {
+                    "classname": norm_path,
+                    "name": "accessibility-audit",
+                },
+            )
+            continue
+
+        for issue in report.issues:
+            testcase = ET.SubElement(
+                suite,
+                "testcase",
+                {
+                    "classname": norm_path,
+                    "name": _xml_safe(f"{issue.rule_id} (line {issue.line}:{issue.column})"),
+                },
+            )
+            detail_lines = [
+                f"WCAG {issue.wcag} [{issue.severity.value.upper()}] at {norm_path}:{issue.line}:{issue.column}",
+                issue.message,
+                f"Fix: {issue.suggestion}",
+            ]
+            if issue.snippet:
+                detail_lines.append(f"Snippet: {issue.snippet}")
+            failure = ET.SubElement(
+                testcase,
+                "failure",
+                {
+                    "message": _xml_safe(issue.message),
+                    "type": _xml_safe(issue.severity.value),
+                },
+            )
+            failure.text = _xml_safe("\n".join(detail_lines))
+
+    root.set("tests", str(total_tests))
+    root.set("failures", str(total_failures))
+    ET.indent(root, space="  ")
+    return ET.tostring(root, encoding="unicode", xml_declaration=True)
 
 
 def format_sarif(summary: AuditSummary) -> str:

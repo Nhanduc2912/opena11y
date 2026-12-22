@@ -42,6 +42,12 @@ class CliTests(unittest.TestCase):
         code_bad, _ = self._run("rules", "--rule", "nonexistent-rule")
         self.assertEqual(code_bad, 2)
 
+        code_filt, out_filt = self._run("rules", "--severity", "critical", "--wcag", "1.1.1", "--format", "json")
+        self.assertEqual(code_filt, 0)
+        filt_items = json.loads(out_filt)
+        self.assertTrue(len(filt_items) >= 2)
+        self.assertTrue(all(item["severity"] == "critical" and "1.1.1" in item["wcag"] for item in filt_items))
+
     def test_scan_good_page_passes(self) -> None:
         code, out = self._run("scan", str(EXAMPLES_DIR / "good_page.html"))
         self.assertEqual(code, 0)
