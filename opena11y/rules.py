@@ -17,6 +17,7 @@ from opena11y.contrast import (
     is_large_text,
     load_stylesheet_file,
     meets_wcag_aa,
+    parse_background_color,
     parse_color,
     parse_css_length_px,
     parse_declarations,
@@ -1069,20 +1070,165 @@ def _collect_stylesheet_rules(root: HtmlNode, file_path: str = "") -> dict[str, 
     return merged
 
 
-def _node_css_declarations(node: HtmlNode, sheet_rules: dict[str, dict[str, str]]) -> dict[str, str]:
-    decls: dict[str, str] = {}
-    if node.tag in sheet_rules:
-        decls.update(sheet_rules[node.tag])
-    class_attr = (node.attr("class") or "").strip()
-    for cls in class_attr.split():
-        for sel in (f".{cls.lower()}", f"{node.tag}.{cls.lower()}"):
-            if sel in sheet_rules:
-                decls.update(sheet_rules[sel])
+_ATTR_SEL_RE = re.compile(r"""\[([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]""")
+
+
+def _matches_compound_selector(node: HtmlNode, compound: str) -> tuple[int, int, int] | None:
+    """Match a single compound CSS selector (tag#id.cls[attr=val]) and return specificity."""
+    if not compound or node.tag.startswith("#"):
+        return None
+    rest = compound.strip()
+    id_count = 0
+    class_attr_count = 0
+    tag_count = 0
+
+    for attr_m in _ATTR_SEL_RE.finditer(rest):
+        attr_name = attr_m.group(1).lower()
+        if attr_m.group(2) is not None or attr_m.group(3) is not None or attr_m.group(4) is not None:
+            expected = (attr_m.group(2) if attr_m.group(2) is not None else (
+                attr_m.group(3) if attr_m.group(3) is not None else attr_m.group(4)
+            )).strip().lower()
+            actual = (node.attr(attr_name) or "").strip().lower()
+            if not node.has_attr(attr_name) or actual != expected:
+                return None
+        elif not node.has_attr(attr_name):
+            return None
+        class_attr_count += 1
+    rest = _ATTR_SEL_RE.sub("", rest)
+
+    tag_m = re.match(r"^(\*|[a-zA-Z][a-zA-Z0-9-]*)", rest)
+    if tag_m:
+        sel_tag = tag_m.group(1).lower()
+        if sel_tag != "*":
+            if node.tag != sel_tag:
+                return None
+            tag_count += 1
+        rest = rest[tag_m.end():]
+
     node_id = (node.attr("id") or "").strip().lower()
-    if node_id:
-        for sel in (f"#{node_id}", f"{node.tag}#{node_id}"):
-            if sel in sheet_rules:
-                decls.update(sheet_rules[sel])
+    node_classes = {c.lower() for c in (node.attr("class") or "").split()}
+
+    while rest:
+        if rest[0] == "#":
+            m = re.match(r"^#([a-zA-Z0-9_-]+)", rest)
+            if not m or node_id != m.group(1).lower():
+                return None
+            id_count += 1
+            rest = rest[m.end():]
+        elif rest[0] == ".":
+            m = re.match(r"^\.([a-zA-Z0-9_-]+)", rest)
+            if not m or m.group(1).lower() not in node_classes:
+                return None
+            class_attr_count += 1
+            rest = rest[m.end():]
+        else:
+            return None
+
+    return (id_count, class_attr_count, tag_count)
+
+
+def _match_selector_specificity(node: HtmlNode, selector: str) -> tuple[int, int, int] | None:
+    """Match a simple, compound, child (>), or descendant CSS selector against node."""
+    if ":" in selector:
+        return None
+    # Split outside [...] brackets on '>' and whitespace
+    tokens: list[str] = []
+    bracket_depth = 0
+    buf: list[str] = []
+    i = 0
+    n = len(selector)
+    while i < n:
+        ch = selector[i]
+        if ch == "[":
+            bracket_depth += 1
+            buf.append(ch)
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+            buf.append(ch)
+        elif bracket_depth == 0 and ch == ">":
+            if buf:
+                tokens.append("".join(buf))
+                buf = []
+            tokens.append(">")
+        elif bracket_depth == 0 and ch.isspace():
+            if buf:
+                tokens.append("".join(buf))
+                buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    if buf:
+        tokens.append("".join(buf))
+
+    if not tokens:
+        return None
+
+    compounds: list[str] = []
+    combinators: list[str] = []
+    expect_comb = False
+    for tok in tokens:
+        if tok == ">":
+            if not expect_comb:
+                return None
+            combinators.append(">")
+            expect_comb = False
+        else:
+            if expect_comb:
+                combinators.append(" ")
+            compounds.append(tok)
+            expect_comb = True
+
+    if len(compounds) != len(combinators) + 1:
+        return None
+
+    spec = _matches_compound_selector(node, compounds[-1])
+    if spec is None:
+        return None
+    total_spec = list(spec)
+    curr: HtmlNode | None = node
+    for idx in range(len(combinators) - 1, -1, -1):
+        comb = combinators[idx]
+        target_sel = compounds[idx]
+        if comb == ">":
+            curr = curr.parent if curr is not None else None
+            if curr is None:
+                return None
+            parent_spec = _matches_compound_selector(curr, target_sel)
+            if parent_spec is None:
+                return None
+            total_spec[0] += parent_spec[0]
+            total_spec[1] += parent_spec[1]
+            total_spec[2] += parent_spec[2]
+        else:
+            matched_ancestor = None
+            anc_spec = None
+            anc = curr.parent if curr is not None else None
+            while anc is not None:
+                anc_spec = _matches_compound_selector(anc, target_sel)
+                if anc_spec is not None:
+                    matched_ancestor = anc
+                    break
+                anc = anc.parent
+            if matched_ancestor is None or anc_spec is None:
+                return None
+            curr = matched_ancestor
+            total_spec[0] += anc_spec[0]
+            total_spec[1] += anc_spec[1]
+            total_spec[2] += anc_spec[2]
+
+    return (total_spec[0], total_spec[1], total_spec[2])
+
+
+def _node_css_declarations(node: HtmlNode, sheet_rules: dict[str, dict[str, str]]) -> dict[str, str]:
+    matched: list[tuple[tuple[int, int, int], int, dict[str, str]]] = []
+    for order, (sel, rule_decls) in enumerate(sheet_rules.items()):
+        spec = _match_selector_specificity(node, sel)
+        if spec is not None:
+            matched.append((spec, order, rule_decls))
+    matched.sort(key=lambda item: (item[0], item[1]))
+    decls: dict[str, str] = {}
+    for _, _, rule_decls in matched:
+        decls.update(rule_decls)
     inline = node.attr("style")
     if inline:
         decls.update(parse_declarations(inline))
@@ -1158,7 +1304,7 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
                 bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
                 explicit = True
         elif "background" in decls:
-            parsed_bg = parse_color(decls["background"], current_color=fg)
+            parsed_bg = parse_background_color(decls["background"], current_color=fg)
             if parsed_bg is not None and parsed_bg.a > 0.0:
                 bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
                 explicit = True
@@ -1366,7 +1512,11 @@ def _selector_base_bg(
         decls = resolve_declarations_vars(raw_decls, variables)
         for prop in ("background-color", "background"):
             if prop in decls:
-                parsed = parse_color(decls[prop])
+                parsed = (
+                    parse_color(decls[prop])
+                    if prop == "background-color"
+                    else parse_background_color(decls[prop])
+                )
                 if parsed is not None and parsed.a > 0.0:
                     return composite_over(parsed, WHITE) if parsed.a < 1.0 else parsed
     return WHITE

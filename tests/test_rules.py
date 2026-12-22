@@ -484,6 +484,37 @@ class RuleEngineTests(unittest.TestCase):
         bad_english = '<html lang="english"><head><title>T</title></head><body><main>Hi</main></body></html>'
         self.assertEqual(self._rule_ids(bad_english), ["html-lang-valid"])
 
+    def test_css_descendant_multiclass_attr_selectors_and_bg_shorthand(self) -> None:
+        html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Selectors</title>
+          <style>
+            @media (prefers-color-scheme: dark) {
+              .card > p.lead { color: #ffffff; background: #000000; }
+            }
+            .card > p.lead { color: #999999; background: #ffffff url("dot.png") no-repeat; }
+            .btn.primary { color: #ffffff; background: #0f172a; }
+            .btn { color: #cccccc; background: #ffffff; }
+            button[data-size="sm"] { width: calc(12px + 8px); height: 20px; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <div class="card">
+              <p class="lead">Low contrast via child + class selector and background shorthand</p>
+            </div>
+            <button type="button" class="btn primary">High specificity overrides .btn</button>
+            <button type="button" data-size="sm">Small</button>
+          </main>
+        </body>
+        </html>"""
+        issues = run_rules(parse_html(html), "test.html", html)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in issues],
+            [("color-contrast", 18), ("target-size", 21)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

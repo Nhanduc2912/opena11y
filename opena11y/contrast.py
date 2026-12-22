@@ -163,7 +163,6 @@ CSS_NAMED_COLORS: dict[str, tuple[int, int, int, float]] = {
 _HEX_RE = re.compile(r"^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 _FUNC_RE = re.compile(r"^(rgba?|hsla?|hwb|oklab|oklch)\(\s*([^)]+)\s*\)$", re.IGNORECASE)
 _STYLE_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_CSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
 _LENGTH_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*(px|pt|rem|em)?$", re.IGNORECASE)
 _IMPORTANT_RE = re.compile(r"\s*!important\s*$", re.IGNORECASE)
 _CSS_IMPORT_RE = re.compile(
@@ -171,6 +170,12 @@ _CSS_IMPORT_RE = re.compile(
     re.IGNORECASE,
 )
 _REMOTE_URI_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//)", re.IGNORECASE)
+_GRADIENT_RE = re.compile(r"(?:repeating-)?(?:linear|radial|conic)-gradient\(", re.IGNORECASE)
+_BG_KEYWORDS = frozenset({
+    "none", "auto", "repeat", "no-repeat", "repeat-x", "repeat-y", "space", "round",
+    "scroll", "fixed", "local", "center", "top", "bottom", "left", "right",
+    "cover", "contain", "border-box", "padding-box", "content-box", "text",
+})
 
 
 @dataclass(frozen=True)
@@ -588,6 +593,30 @@ def parse_color(value: str, current_color: RGBA | None = None) -> RGBA | None:
     return None
 
 
+def parse_background_color(value: str, current_color: RGBA | None = None) -> RGBA | None:
+    """Extract the solid background color from a CSS background or background-color declaration."""
+    text = _IMPORTANT_RE.sub("", value.strip()).strip()
+    if not text:
+        return None
+    direct = parse_color(text, current_color=current_color)
+    if direct is not None:
+        return direct
+    layers = _split_top_level_commas(text)
+    if not layers:
+        return None
+    final_layer = layers[-1].strip()
+    if not final_layer or _GRADIENT_RE.search(final_layer):
+        return None
+    for tok in split_css_tokens(final_layer):
+        low = tok.lower()
+        if low in _BG_KEYWORDS or low.startswith("url(") or "/" in tok and not low.startswith(("rgb", "hsl", "hwb", "okl", "color-mix")):
+            continue
+        parsed = parse_color(tok, current_color=current_color)
+        if parsed is not None:
+            return parsed
+    return None
+
+
 def composite_over(fg: RGBA, bg: RGBA) -> RGBA:
     """Alpha-composite foreground color over an opaque/semi-opaque background."""
     if fg.a >= 1.0:
@@ -799,23 +828,146 @@ def resolve_declarations_vars(decls: dict[str, str], variables: dict[str, str]) 
     return resolved
 
 
+def _split_top_level_selectors(text: str) -> list[str]:
+    """Split a CSS selector list by commas outside parentheses and attribute brackets."""
+    parts: list[str] = []
+    paren_depth = 0
+    bracket_depth = 0
+    in_quote: str | None = None
+    start = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+        else:
+            if ch in ("'", '"'):
+                in_quote = ch
+            elif ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]":
+                bracket_depth = max(0, bracket_depth - 1)
+            elif ch == "," and paren_depth == 0 and bracket_depth == 0:
+                parts.append(text[start:i].strip())
+                start = i + 1
+        i += 1
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _normalize_selector(sel: str) -> str:
+    collapsed = " ".join(sel.strip().lower().split())
+    return re.sub(r"\s*>\s*", " > ", collapsed)
+
+
+def _iter_css_blocks(css_text: str) -> list[tuple[str, str]]:
+    """Extract top-level (prelude, body) blocks using brace-depth tracking."""
+    blocks: list[tuple[str, str]] = []
+    i = 0
+    n = len(css_text)
+    start = 0
+    in_quote: str | None = None
+
+    while i < n:
+        ch = css_text[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == ";" and start <= i:
+            # Skip standalone at-statements such as @import or @charset
+            if css_text[start:i].lstrip().startswith("@"):
+                start = i + 1
+            i += 1
+            continue
+        if ch == "{":
+            prelude = css_text[start:i].strip()
+            depth = 1
+            j = i + 1
+            inner_quote: str | None = None
+            while j < n and depth > 0:
+                c = css_text[j]
+                if inner_quote is not None:
+                    if c == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if c == inner_quote:
+                        inner_quote = None
+                else:
+                    if c in ("'", '"'):
+                        inner_quote = c
+                    elif c == "{":
+                        depth += 1
+                    elif c == "}":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                j += 1
+            body = css_text[i + 1 : j]
+            if prelude:
+                blocks.append((prelude, body))
+            i = j + 1
+            start = i
+            continue
+        i += 1
+    return blocks
+
+
+def _should_skip_at_rule(prelude_lower: str) -> bool:
+    if prelude_lower.startswith(("@keyframes", "@-webkit-keyframes", "@-moz-keyframes", "@font-face", "@page", "@property")):
+        return True
+    if prelude_lower.startswith("@media"):
+        return any(
+            token in prelude_lower
+            for token in ("prefers-color-scheme", "prefers-contrast", "forced-colors", "print")
+        )
+    return False
+
+
 def parse_stylesheet_rules(css_text: str) -> dict[str, dict[str, str]]:
-    """Extract simple selector -> declarations mapping from CSS text."""
+    """Extract selector -> declarations mapping from CSS text, respecting @-rule scopes."""
     rules: dict[str, dict[str, str]] = {}
     cleaned = _STYLE_COMMENT_RE.sub("", css_text)
-    for match in _CSS_RULE_RE.finditer(cleaned):
-        selectors_raw = match.group(1).strip()
-        body_raw = match.group(2).strip()
-        if not body_raw or selectors_raw.startswith("@"):
-            continue
-        decls = parse_declarations(body_raw)
-        if not decls:
-            continue
-        for sel in selectors_raw.split(","):
-            sel_clean = sel.strip().lower()
-            if sel_clean:
-                existing = rules.setdefault(sel_clean, {})
-                existing.update(decls)
+
+    def _collect(text: str) -> None:
+        for prelude, body in _iter_css_blocks(text):
+            body_stripped = body.strip()
+            if not body_stripped:
+                continue
+            prelude_lower = prelude.lower()
+            if prelude_lower.startswith("@"):
+                if _should_skip_at_rule(prelude_lower):
+                    continue
+                if prelude_lower.startswith(("@media", "@layer", "@supports")):
+                    _collect(body_stripped)
+                continue
+            decls = parse_declarations(body_stripped)
+            if not decls:
+                continue
+            for sel in _split_top_level_selectors(prelude):
+                sel_clean = _normalize_selector(sel)
+                if sel_clean:
+                    existing = rules.setdefault(sel_clean, {})
+                    existing.update(decls)
+
+    _collect(cleaned)
     return rules
 
 
@@ -833,8 +985,26 @@ def parse_opacity(value: str) -> float | None:
 
 
 def parse_css_length_px(value: str) -> float | None:
-    """Convert a CSS length value (px, pt, rem, em) into CSS pixels."""
+    """Convert a CSS length value (px, pt, rem, em, or simple calc()) into CSS pixels."""
     cleaned = _IMPORTANT_RE.sub("", value.strip()).strip()
+    if cleaned.lower().startswith("calc(") and cleaned.endswith(")"):
+        expr = cleaned[5:-1].strip()
+        tokens = expr.split()
+        if not tokens:
+            return None
+        total = parse_css_length_px(tokens[0])
+        if total is None:
+            return None
+        idx = 1
+        while idx + 1 < len(tokens):
+            op = tokens[idx]
+            rhs = parse_css_length_px(tokens[idx + 1])
+            if op not in {"+", "-"} or rhs is None:
+                return None
+            total = total + rhs if op == "+" else total - rhs
+            idx += 2
+        return total if idx == len(tokens) else None
+
     match = _LENGTH_RE.match(cleaned)
     if not match:
         return None

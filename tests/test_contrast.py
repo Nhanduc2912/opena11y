@@ -17,6 +17,7 @@ from opena11y.contrast import (
     load_stylesheet_file,
     meets_wcag_aa,
     meets_wcag_aaa,
+    parse_background_color,
     parse_color,
     parse_css_length_px,
     parse_declarations,
@@ -176,6 +177,25 @@ class ContrastTests(unittest.TestCase):
         self.assertAlmostEqual(parse_opacity("50%") or 0.0, 0.5)
         self.assertEqual(parse_opacity("1.5"), 1.0)
         self.assertIsNone(parse_opacity("auto"))
+
+    def test_background_shorthand_calc_and_at_rule_scoping(self) -> None:
+        self.assertEqual(parse_background_color("#1e293b url('bg.png') no-repeat center / cover"), RGBA(30, 41, 59, 1.0))
+        self.assertEqual(parse_background_color("url('top.png'), rgb(255 255 255 / 0.9)"), RGBA(255, 255, 255, 0.9))
+        self.assertIsNone(parse_background_color("linear-gradient(#000, #fff)"))
+
+        self.assertAlmostEqual(parse_css_length_px("calc(16px + 8px)") or 0.0, 24.0)
+        self.assertAlmostEqual(parse_css_length_px("calc(2rem - 4px)") or 0.0, 28.0)
+        self.assertIsNone(parse_css_length_px("calc(100% - 8px)"))
+
+        css = """
+        @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+        @media (prefers-color-scheme: dark) { .card { color: #ffffff; background: #0f172a; } }
+        @layer base { .card { color: #aaaaaa; background: #ffffff no-repeat center; } }
+        """
+        rules = parse_stylesheet_rules(css)
+        self.assertIn(".card", rules)
+        self.assertNotIn("from", rules)
+        self.assertEqual(rules[".card"]["color"], "#aaaaaa")
 
 
 if __name__ == "__main__":
