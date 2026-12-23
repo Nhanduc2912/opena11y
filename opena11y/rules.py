@@ -456,6 +456,62 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="<input type=\"image\"> acts as both an image and a button; without alt text its action is unknown.",
         suggestion="Add a non-empty alt=\"...\" attribute describing the button's action.",
     ),
+    "definition-list": RuleInfo(
+        rule_id="definition-list",
+        title="Definition lists must contain valid <dt>/<dd> structure",
+        wcag="1.3.1 (Level A)",
+        severity=Severity.MODERATE,
+        description="Invalid children inside <dl> or orphaned <dt>/<dd> elements break screen-reader term/definition pairing.",
+        suggestion="Place only <dt>, <dd>, or grouping <div> elements directly inside <dl>.",
+    ),
+    "area-alt": RuleInfo(
+        rule_id="area-alt",
+        title="Image map <area> links must have alternative text",
+        wcag="1.1.1 / 2.4.4 (Level A)",
+        severity=Severity.CRITICAL,
+        description="Active <area href=\"...\"> regions without alt text cannot be understood by screen-reader users.",
+        suggestion="Add descriptive alt=\"...\" (or aria-label / aria-labelledby) on every <area href=\"...\">.",
+    ),
+    "server-image-map": RuleInfo(
+        rule_id="server-image-map",
+        title="Avoid server-side image maps (ismap)",
+        wcag="2.1.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Server-side <img ismap> requires pointer click coordinates and cannot be operated using only a keyboard.",
+        suggestion="Replace <img ismap> with a client-side <map> using <area alt=\"...\"> links or standard buttons.",
+    ),
+    "td-headers-attr": RuleInfo(
+        rule_id="td-headers-attr",
+        title="Table cell headers attribute must reference valid header cells",
+        wcag="1.3.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Dangling or self-referential <td headers=\"...\"> IDs break complex data table announcements.",
+        suggestion="Ensure every ID in headers=\"...\" points to another cell (typically <th>) inside the same <table>.",
+    ),
+    "role-img-alt": RuleInfo(
+        rule_id="role-img-alt",
+        title="Elements with role=\"img\" must have an accessible name",
+        wcag="1.1.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Non-<img> elements marked role=\"img\" (such as icon <span> or <div>) need an accessible name.",
+        suggestion="Add aria-label, aria-labelledby, or title on role=\"img\" (or aria-hidden=\"true\" if decorative).",
+    ),
+    "accesskey-duplicate": RuleInfo(
+        rule_id="accesskey-duplicate",
+        title="accesskey attribute values must be unique",
+        wcag="2.4.1 / 4.1.1 (Level A)",
+        severity=Severity.MODERATE,
+        description="Duplicate accesskey shortcuts conflict across controls and behave unpredictably across browsers.",
+        suggestion="Assign a distinct accesskey value to each control or avoid accesskey collisions.",
+    ),
+    "meter-progressbar-name": RuleInfo(
+        rule_id="meter-progressbar-name",
+        title="Meter and progress indicators must have an accessible name",
+        wcag="1.1.1 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Unnamed <meter>, <progress>, role=\"meter\", or role=\"progressbar\" widgets fail to convey what is being measured.",
+        suggestion="Add aria-label, aria-labelledby, title, or an associated <label> for <meter>/<progress>.",
+    ),
 }
 
 
@@ -557,13 +613,30 @@ def check_img_alt(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issu
     return issues
 
 
-def check_form_label(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
-    all_nodes = root.walk()
-    label_for_ids = {
+def _collect_label_for_ids(nodes: list[HtmlNode]) -> set[str]:
+    return {
         (n.attr("for") or "").strip()
-        for n in all_nodes
+        for n in nodes
         if n.tag == "label" and (n.attr("for") or "").strip()
     }
+
+
+def _has_associated_label(node: HtmlNode, label_for_ids: set[str]) -> bool:
+    if (
+        (node.attr("aria-label") or "").strip()
+        or (node.attr("aria-labelledby") or "").strip()
+        or (node.attr("title") or "").strip()
+    ):
+        return True
+    node_id = (node.attr("id") or "").strip()
+    if node_id and node_id in label_for_ids:
+        return True
+    return _has_ancestor_tag(node, "label")
+
+
+def check_form_label(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    all_nodes = root.walk()
+    label_for_ids = _collect_label_for_ids(all_nodes)
     issues: list[Issue] = []
     for node in all_nodes:
         if node.tag not in {"input", "select", "textarea"}:
@@ -572,19 +645,7 @@ def check_form_label(root: HtmlNode, file_path: str, lines: list[str]) -> list[I
             input_type = (node.attr("type") or "text").strip().lower()
             if input_type in {"hidden", "submit", "reset", "button", "image"}:
                 continue
-        if (node.attr("aria-label") or "").strip() or (node.attr("aria-labelledby") or "").strip() or (node.attr("title") or "").strip():
-            continue
-        node_id = (node.attr("id") or "").strip()
-        if node_id and node_id in label_for_ids:
-            continue
-        parent = node.parent
-        wrapped = False
-        while parent is not None:
-            if parent.tag == "label":
-                wrapped = True
-                break
-            parent = parent.parent
-        if not wrapped:
+        if not _has_associated_label(node, label_for_ids):
             issues.append(_make_issue("form-label", f"<{node.tag}> control has no associated label or aria-label.", file_path, node.line, node.column, lines))
     return issues
 
@@ -2482,14 +2543,247 @@ def check_input_image_alt(root: HtmlNode, file_path: str, lines: list[str]) -> l
     return issues
 
 
+def check_definition_list(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if _is_hidden_subtree(node):
+            continue
+        node_role = (node.attr("role") or "").strip().lower().split()
+        if node.tag == "dl":
+            if any(r in {"presentation", "none"} for r in node_role) or (node_role and "list" not in node_role):
+                continue
+            for child in node.children:
+                if child.tag.startswith("#") or _is_hidden_node(child):
+                    continue
+                if child.tag in {"dt", "dd", "script", "template"}:
+                    continue
+                if child.tag == "div":
+                    for grand in child.children:
+                        if grand.tag.startswith("#") or _is_hidden_node(grand):
+                            continue
+                        if grand.tag not in {"dt", "dd", "script", "template"}:
+                            issues.append(_make_issue(
+                                "definition-list",
+                                f"<div> inside <dl> contains invalid child <{grand.tag}>; only <dt> and <dd> are allowed.",
+                                file_path,
+                                grand.line,
+                                grand.column,
+                                lines,
+                            ))
+                    continue
+                issues.append(_make_issue(
+                    "definition-list",
+                    f"<dl> contains invalid direct child <{child.tag}>; only <dt>, <dd>, or <div> groups are allowed.",
+                    file_path,
+                    child.line,
+                    child.column,
+                    lines,
+                ))
+        elif node.tag in {"dt", "dd"}:
+            if any(r in {"presentation", "none"} for r in node_role):
+                continue
+            parent = node.parent
+            valid_parent = parent is not None and (
+                parent.tag == "dl"
+                or (parent.tag == "div" and parent.parent is not None and parent.parent.tag == "dl")
+            )
+            if not valid_parent:
+                issues.append(_make_issue(
+                    "definition-list",
+                    f"<{node.tag}> element is not inside a <dl> definition list.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+    return issues
+
+
+def check_area_alt(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "area" or not node.has_attr("href") or _is_hidden_subtree(node):
+            continue
+        role_tokens = (node.attr("role") or "").strip().lower().split()
+        if any(r in {"presentation", "none"} for r in role_tokens):
+            continue
+        has_name = bool(
+            (node.attr("alt") or "").strip()
+            or (node.attr("aria-label") or "").strip()
+            or (node.attr("aria-labelledby") or "").strip()
+        )
+        if not has_name:
+            issues.append(_make_issue(
+                "area-alt",
+                "<area href=\"...\"> image map link is missing non-empty alt text.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_server_image_map(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag == "img" and node.has_attr("ismap") and not _is_hidden_subtree(node):
+            issues.append(_make_issue(
+                "server-image-map",
+                "<img ismap> uses a server-side image map that is not keyboard accessible.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_td_headers_attr(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for table in root.walk():
+        if table.tag != "table" or _is_hidden_subtree(table):
+            continue
+        role_tokens = (table.attr("role") or "").strip().lower().split()
+        if any(r in {"presentation", "none"} for r in role_tokens):
+            continue
+        table_cells: list[HtmlNode] = []
+        stack = list(table.children)
+        while stack:
+            curr = stack.pop(0)
+            if curr.tag == "table":
+                continue
+            if curr.tag in {"th", "td"}:
+                table_cells.append(curr)
+            stack[0:0] = curr.children
+
+        cell_ids = {(c.attr("id") or "").strip() for c in table_cells if (c.attr("id") or "").strip()}
+        for cell in table_cells:
+            if not cell.has_attr("headers"):
+                continue
+            raw_headers = (cell.attr("headers") or "").strip()
+            if not raw_headers:
+                issues.append(_make_issue(
+                    "td-headers-attr",
+                    f"<{cell.tag}> has an empty headers attribute.",
+                    file_path,
+                    cell.line,
+                    cell.column,
+                    lines,
+                ))
+                continue
+            own_id = (cell.attr("id") or "").strip()
+            bad_refs = [
+                tok
+                for tok in raw_headers.split()
+                if tok != "dynamic" and (tok not in cell_ids or tok == own_id)
+            ]
+            if bad_refs:
+                issues.append(_make_issue(
+                    "td-headers-attr",
+                    f"<{cell.tag}> headers attribute references invalid/missing table cell id(s): {', '.join(bad_refs)}.",
+                    file_path,
+                    cell.line,
+                    cell.column,
+                    lines,
+                ))
+    return issues
+
+
+def check_role_img_alt(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag in {"img", "svg"} or _is_hidden_subtree(node):
+            continue
+        role_tokens = (node.attr("role") or "").strip().lower().split()
+        if "img" not in role_tokens:
+            continue
+        has_name = bool(
+            (node.attr("aria-label") or "").strip()
+            or (node.attr("aria-labelledby") or "").strip()
+            or (node.attr("title") or "").strip()
+        )
+        if not has_name:
+            issues.append(_make_issue(
+                "role-img-alt",
+                f'<{node.tag} role="img"> is missing an accessible name (aria-label, aria-labelledby, or title).',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_accesskey_duplicate(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    seen: dict[str, int] = {}
+    issues: list[Issue] = []
+    for node in root.walk():
+        if _is_hidden_subtree(node) or not node.has_attr("accesskey"):
+            continue
+        raw_key = (node.attr("accesskey") or "").strip()
+        if not raw_key or raw_key.lower() == "dynamic":
+            continue
+        norm_key = raw_key.casefold()
+        if norm_key in seen:
+            issues.append(_make_issue(
+                "accesskey-duplicate",
+                f"Duplicate accesskey='{raw_key}' on <{node.tag}> (first seen on line {seen[norm_key]}).",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+        else:
+            seen[norm_key] = node.line
+    return issues
+
+
+def check_meter_progressbar_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    all_nodes = root.walk()
+    label_for_ids = _collect_label_for_ids(all_nodes)
+    issues: list[Issue] = []
+    for node in all_nodes:
+        if _is_hidden_subtree(node):
+            continue
+        role_tokens = (node.attr("role") or "").strip().lower().split()
+        is_native = node.tag in {"meter", "progress"}
+        is_aria_role = any(r in {"meter", "progressbar"} for r in role_tokens)
+        if not is_native and not is_aria_role:
+            continue
+        if is_native and _has_associated_label(node, label_for_ids):
+            continue
+        has_attr_name = bool(
+            (node.attr("aria-label") or "").strip()
+            or (node.attr("aria-labelledby") or "").strip()
+            or (node.attr("title") or "").strip()
+        )
+        if not has_attr_name:
+            issues.append(_make_issue(
+                "meter-progressbar-name",
+                f"<{node.tag}> indicator is missing an accessible name (aria-label, aria-labelledby, or title).",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
     "html-lang-valid": check_html_lang_valid,
     "page-title": check_page_title,
     "img-alt": check_img_alt,
     "input-image-alt": check_input_image_alt,
+    "area-alt": check_area_alt,
+    "server-image-map": check_server_image_map,
     "object-alt": check_object_alt,
+    "svg-img-alt": check_svg_img_alt,
+    "role-img-alt": check_role_img_alt,
     "form-label": check_form_label,
+    "autocomplete-valid": check_autocomplete_valid,
+    "meter-progressbar-name": check_meter_progressbar_name,
     "heading-order": check_heading_order,
     "heading-empty": check_heading_empty,
     "link-name": check_link_name,
@@ -2502,16 +2796,17 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "landmark-nesting": check_landmark_nesting,
     "landmark-unique": check_landmark_unique,
     "list-structure": check_list_structure,
+    "definition-list": check_definition_list,
     "meta-viewport-zoom": check_meta_viewport_zoom,
     "meta-refresh": check_meta_refresh,
     "no-marquee-blink": check_no_marquee_blink,
     "duplicate-id": check_duplicate_id,
+    "accesskey-duplicate": check_accesskey_duplicate,
     "iframe-title": check_iframe_title,
     "media-captions": check_media_captions,
     "media-autoplay": check_media_autoplay,
-    "svg-img-alt": check_svg_img_alt,
-    "autocomplete-valid": check_autocomplete_valid,
     "table-headers": check_table_headers,
+    "td-headers-attr": check_td_headers_attr,
     "aria-valid-attr": check_aria_valid_attr,
     "aria-required-attr": check_aria_required_attr,
     "aria-valid-role": check_aria_valid_role,

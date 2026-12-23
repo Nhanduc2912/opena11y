@@ -614,6 +614,76 @@ class RuleEngineTests(unittest.TestCase):
             ],
         )
 
+    def test_phase9_wcag_rules(self) -> None:
+        from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
+
+        self.assertEqual(set(RULES_REGISTRY.keys()), set(ALL_RULE_CHECKS.keys()))
+        self.assertEqual(len(RULES_REGISTRY), 46)
+
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 9 Rules</title></head>
+        <body>
+          <main>
+            <dl>
+              <span>Invalid child</span>
+              <div><p>Invalid div child</p></div>
+            </dl>
+            <dt>Orphan term</dt>
+            <map name="campus"><area shape="rect" coords="0,0,10,10" href="/map"></map>
+            <img src="map.png" alt="Campus" ismap>
+            <table>
+              <tr><th id="th-name">Name</th></tr>
+              <tr><td headers="missing-th">Alice</td></tr>
+            </table>
+            <span role="img" class="icon-star"></span>
+            <button type="button" accesskey="s">Save</button>
+            <a href="/search" accesskey="S">Search</a>
+            <meter value="0.6"></meter>
+            <div role="progressbar" aria-valuenow="40"></div>
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("definition-list"), 3)
+        self.assertEqual(found.count("area-alt"), 1)
+        self.assertEqual(found.count("server-image-map"), 1)
+        self.assertEqual(found.count("td-headers-attr"), 1)
+        self.assertEqual(found.count("role-img-alt"), 1)
+        self.assertEqual(found.count("accesskey-duplicate"), 1)
+        self.assertEqual(found.count("meter-progressbar-name"), 2)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 9 Pass</title></head>
+        <body>
+          <main>
+            <dl>
+              <div>
+                <dt>WCAG</dt>
+                <dd>Web Content Accessibility Guidelines</dd>
+              </div>
+            </dl>
+            <map name="campus">
+              <area shape="rect" coords="0,0,10,10" href="/library" alt="Library entrance">
+            </map>
+            <img src="map.png" alt="Campus map" usemap="#campus">
+            <table>
+              <tr><th id="th-name" scope="col">Name</th></tr>
+              <tr><td headers="th-name">Alice</td></tr>
+            </table>
+            <span role="img" aria-label="Five stars"></span>
+            <button type="button" accesskey="s">Save</button>
+            <a href="/search" accesskey="k">Search</a>
+            <label for="disk">Disk usage</label>
+            <meter id="disk" value="0.6"></meter>
+            <progress aria-label="Upload progress" value="50" max="100"></progress>
+            <div role="meter" aria-label="Battery" aria-valuenow="80"></div>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
 
 if __name__ == "__main__":
     unittest.main()
