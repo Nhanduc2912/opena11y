@@ -113,6 +113,29 @@ class ScannerAndFixerTests(unittest.TestCase):
         all_changes = fix_path(self.root, apply=False)
         self.assertTrue(all(Path(c.file_path).name != "ignored.html" for c in all_changes))
 
+    def test_fixer_data_attrs_semicolon_viewport_hidden_img_and_th_scope(self) -> None:
+        edge = self.root / "edge.html"
+        edge.write_text(
+            '<html data-lang="fr"><head><title>Edge</title>'
+            '<meta name="viewport" content="width=device-width; user-scalable=no">'
+            '</head><body><main>'
+            '<img data-alt="placeholder" src="a.png">'
+            '<img src="b.png" aria-hidden="true">'
+            '<table><tr><th scope="column">Col</th></tr><tr><td>Val</td></tr></table>'
+            '</main></body></html>',
+            encoding="utf-8",
+        )
+        changes = fix_path(edge, apply=True, default_lang="en")
+        self.assertEqual(
+            [c.rule_id for c in changes],
+            ["html-lang", "meta-viewport-zoom", "img-alt", "table-headers"],
+        )
+        fixed = edge.read_text(encoding="utf-8")
+        self.assertIn('<html lang="en" data-lang="fr">', fixed)
+        self.assertIn('<th scope="col">', fixed)
+        self.assertNotIn("user-scalable=no", fixed)
+        self.assertEqual(scan_path(edge).total_issues, 0)
+
     def test_preview_fixes_and_interactive_fix(self) -> None:
         second = self.root / "second.html"
         second.write_text(

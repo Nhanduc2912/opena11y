@@ -20,12 +20,18 @@ _JSX_ATTR_MAP = {
     "tabindex": "tabindex",
     "readonly": "readonly",
     "arialabel": "aria-label",
+    "arialabelledby": "aria-labelledby",
+    "ariadescribedby": "aria-describedby",
     "autocomplete": "autocomplete",
     "srclang": "srclang",
     "httpequiv": "http-equiv",
     "charset": "charset",
     "crossorigin": "crossorigin",
     "usemap": "usemap",
+    "ismap": "ismap",
+    "accesskey": "accesskey",
+    "colspan": "colspan",
+    "rowspan": "rowspan",
     "autoplay": "autoplay",
     "muted": "muted",
     "disabled": "disabled",
@@ -95,6 +101,7 @@ def _extract_vue_template(source: str) -> str:
         val = match.group(3).strip()
         if attr_name.startswith("aria-") or attr_name in {
             "alt", "title", "for", "href", "src", "role", "autocomplete", "type", "id",
+            "accesskey", "headers", "lang", "usemap",
         }:
             # Preserve string literal if quoted inside binding, otherwise mark dynamic
             if (val.startswith("'") and val.endswith("'")) or (val.startswith('"') and val.endswith('"')):
@@ -103,7 +110,13 @@ def _extract_vue_template(source: str) -> str:
             if attr_name.startswith("aria-") and val in ("true", "false"):
                 return f'{attr_name}="{val}"'
             return f'{attr_name}="dynamic"'
-        if attr_name in {"muted", "autoplay", "hidden", "disabled", "readonly"}:
+        if attr_name == "style" and val.startswith("{") and val.endswith("}"):
+            css_decl = _extract_jsx_style_css(val)
+            newlines = _preserve_newlines(match.group(0))
+            if css_decl:
+                return f'style="{css_decl}"{newlines}'
+            return newlines
+        if attr_name in {"muted", "autoplay", "hidden", "disabled", "readonly", "ismap"}:
             if val in ("true", "'true'", '"true"'):
                 return f"{attr_name}{_preserve_newlines(match.group(0))}"
             return _preserve_newlines(match.group(0))
@@ -126,7 +139,9 @@ def _extract_vue_template(source: str) -> str:
 
 _JSX_STYLE_PROP_MAP: dict[str, tuple[str, bool]] = {
     "color": ("color", False),
+    "background": ("background", False),
     "backgroundColor": ("background-color", False),
+    "opacity": ("opacity", False),
     "fontSize": ("font-size", True),
     "fontWeight": ("font-weight", False),
     "width": ("width", True),
@@ -135,11 +150,17 @@ _JSX_STYLE_PROP_MAP: dict[str, tuple[str, bool]] = {
     "minHeight": ("min-height", True),
     "padding": ("padding", True),
     "boxSizing": ("box-sizing", False),
+    "border": ("border", False),
+    "borderColor": ("border-color", False),
+    "borderWidth": ("border-width", True),
     "outline": ("outline", False),
     "outlineColor": ("outline-color", False),
     "outlineStyle": ("outline-style", False),
     "outlineWidth": ("outline-width", True),
     "boxShadow": ("box-shadow", False),
+    "textDecoration": ("text-decoration", False),
+    "overflow": ("overflow", False),
+    "clipPath": ("clip-path", False),
 }
 
 
@@ -216,10 +237,12 @@ def _normalize_jsx_attrs(raw_attrs: str) -> str:
             continue
 
         mapped_name = _JSX_ATTR_MAP.get(attr_name.lower(), attr_name)
+        ws_start = i
         while i < n and raw_attrs[i].isspace():
             i += 1
         if i >= n or raw_attrs[i] != "=":
             out.append(mapped_name)
+            out.append(raw_attrs[ws_start:i])
             continue
 
         i += 1  # skip '='
@@ -319,7 +342,7 @@ def _extract_jsx_html(source: str) -> str:
                             in_quote = None
                         j += 1
                         continue
-                    if c in ('"', "'"):
+                    if c in ('"', "'", "`"):
                         in_quote = c
                     elif c == "{":
                         brace_depth += 1

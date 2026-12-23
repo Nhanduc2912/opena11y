@@ -14,14 +14,21 @@ from opena11y.scanner import collect_html_files
 
 _BCP47_TAG_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$")
 _HTML_TAG_RE = re.compile(r"<html([^>]*)>", re.IGNORECASE)
-_LANG_ATTR_RE = re.compile(r"\blang\s*=\s*(['\"])(.*?)\1", re.IGNORECASE | re.DOTALL)
-_IMG_NO_ALT_RE = re.compile(r"<img(?![^>]*\balt\s*=)([^>]*?)(/?)>", re.IGNORECASE)
+_LANG_ATTR_RE = re.compile(r"(?<![a-zA-Z0-9_:-])lang\s*=\s*(['\"])(.*?)\1", re.IGNORECASE | re.DOTALL)
+_IMG_NO_ALT_RE = re.compile(r"<img(?![^>]*(?<![a-zA-Z0-9_:-])alt\s*=)([^>]*?)(/?)>", re.IGNORECASE)
+_HIDDEN_ATTR_RE = re.compile(r"(?<![a-zA-Z0-9_:-])hidden(?:\s*=|\s|$)", re.IGNORECASE)
+_ARIA_HIDDEN_TRUE_RE = re.compile(r"(?<![a-zA-Z0-9_:-])aria-hidden\s*=\s*(['\"])\s*true\s*\1", re.IGNORECASE)
+_ROLE_PRESENTATION_RE = re.compile(r"(?<![a-zA-Z0-9_:-])role\s*=\s*(['\"])\s*(?:presentation|none)\s*\1", re.IGNORECASE)
+_TH_SCOPE_COLUMN_RE = re.compile(
+    r"(<th\b[^>]*?(?<![a-zA-Z0-9_:-])scope\s*=\s*(['\"]))\s*column\s*(\2[^>]*>)",
+    re.IGNORECASE,
+)
 _VIEWPORT_META_RE = re.compile(
-    r"<meta\b([^>]*\bname\s*=\s*(['\"])viewport\2[^>]*)>",
+    r"<meta\b([^>]*(?<![a-zA-Z0-9_:-])name\s*=\s*(['\"])viewport\2[^>]*)>",
     re.IGNORECASE,
 )
 _CONTENT_ATTR_RE = re.compile(
-    r"(\bcontent\s*=\s*)(['\"])(.*?)\2",
+    r"((?<![a-zA-Z0-9_:-])content\s*=\s*)(['\"])(.*?)\2",
     re.IGNORECASE | re.DOTALL,
 )
 def _is_bad_zoom_directive(part: str) -> bool:
@@ -40,7 +47,7 @@ def _is_bad_zoom_directive(part: str) -> bool:
 
 
 def _strip_zoom_block(content: str) -> tuple[str, bool]:
-    parts = [part.strip() for part in content.split(",")]
+    parts = [part.strip() for part in re.split(r"[,;]", content)]
     kept = [part for part in parts if part and not _is_bad_zoom_directive(part)]
     removed = any(_is_bad_zoom_directive(part) for part in parts if part)
     return ", ".join(kept), removed
@@ -127,6 +134,13 @@ def fix_html_text(
         updated = _VIEWPORT_META_RE.sub(_fix_viewport, updated)
 
     def _add_alt(match: re.Match[str]) -> str:
+        attrs = match.group(1)
+        if (
+            _HIDDEN_ATTR_RE.search(attrs)
+            or _ARIA_HIDDEN_TRUE_RE.search(attrs)
+            or _ROLE_PRESENTATION_RE.search(attrs)
+        ):
+            return match.group(0)
         line = updated[: match.start()].count("\n") + 1
         changes.append(FixChange(
             file_path=file_path,
@@ -134,12 +148,24 @@ def fix_html_text(
             line=line,
             description='Added empty alt="" placeholder to <img> (update with descriptive text if non-decorative).',
         ))
-        attrs = match.group(1)
         closing = match.group(2)
         return f'<img{attrs} alt=""{closing}>'
 
     if "img-alt" not in disabled:
         updated = _IMG_NO_ALT_RE.sub(_add_alt, updated)
+
+    def _fix_th_scope(match: re.Match[str]) -> str:
+        line = updated[: match.start()].count("\n") + 1
+        changes.append(FixChange(
+            file_path=file_path,
+            rule_id="table-headers",
+            line=line,
+            description='Normalized invalid <th scope="column"> to scope="col".',
+        ))
+        return f"{match.group(1)}col{match.group(3)}"
+
+    if "table-headers" not in disabled:
+        updated = _TH_SCOPE_COLUMN_RE.sub(_fix_th_scope, updated)
     return updated, changes
 
 

@@ -213,6 +213,43 @@ class TemplateAdapterTests(unittest.TestCase):
         vue_report = scan_file(vue)
         self.assertEqual([(i.rule_id, i.line) for i in vue_report.issues], [("clickable-non-interactive", 3)])
 
+    def test_jsx_template_literal_gt_opacity_and_vue_style_binding(self) -> None:
+        tsx = self.root / "TemplateProps.tsx"
+        tsx.write_text(
+            "export function TemplateProps({ ok }) {\n"
+            "  return (\n"
+            "    <div>\n"
+            "      <button type=\"button\" title={`1 > 0 ? ${ok}`}>\n"
+            "        <span style={{ opacity: 0.25, color: '#000000', backgroundColor: '#ffffff' }}>Faded</span>\n"
+            "      </button>\n"
+            "      <img src=\"/a.png\" isMap alt=\"Map\" />\n"
+            "    </div>\n"
+            "  );\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tsx_report = scan_file(tsx)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in tsx_report.issues],
+            [("color-contrast", 5), ("server-image-map", 7)],
+        )
+
+        vue = self.root / "StyledCard.vue"
+        vue.write_text(
+            "<template>\n"
+            "  <div>\n"
+            "    <p :style=\"{ color: '#aaaaaa', backgroundColor: '#ffffff' }\">Low contrast</p>\n"
+            "    <button type=\"button\" :style=\"{ width: '16px', height: '16px' }\">x</button>\n"
+            "  </div>\n"
+            "</template>\n",
+            encoding="utf-8",
+        )
+        vue_report = scan_file(vue)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in vue_report.issues],
+            [("color-contrast", 3), ("target-size", 4)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
