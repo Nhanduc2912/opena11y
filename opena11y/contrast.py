@@ -428,8 +428,28 @@ def _parse_color_mix_component(
     return color, pct
 
 
+def _rgb_to_oklab(r: int, g: int, b: int) -> tuple[float, float, float]:
+    """Convert 8-bit sRGB channels to Oklab (L in [0, 1], a, b)."""
+    r_lin = _linearize_channel(r)
+    g_lin = _linearize_channel(g)
+    b_lin = _linearize_channel(b)
+
+    l_lms = 0.4122214708 * r_lin + 0.5363325363 * g_lin + 0.0514459929 * b_lin
+    m_lms = 0.2119034982 * r_lin + 0.6806995451 * g_lin + 0.1073969566 * b_lin
+    s_lms = 0.0883024619 * r_lin + 0.2817188376 * g_lin + 0.6299787005 * b_lin
+
+    l_root = math.copysign(abs(l_lms) ** (1.0 / 3.0), l_lms)
+    m_root = math.copysign(abs(m_lms) ** (1.0 / 3.0), m_lms)
+    s_root = math.copysign(abs(s_lms) ** (1.0 / 3.0), s_lms)
+
+    lightness = 0.2104542553 * l_root + 0.7936177850 * m_root - 0.0040720468 * s_root
+    a_axis = 1.9779984951 * l_root - 2.4285922050 * m_root + 0.4505937099 * s_root
+    b_axis = 0.0259040371 * l_root + 0.7827717662 * m_root - 0.8086757660 * s_root
+    return lightness, a_axis, b_axis
+
+
 def _parse_color_mix(text: str, current_color: RGBA | None = None) -> RGBA | None:
-    """Parse CSS Color 5 color-mix(in srgb|srgb-linear, c1 [p1%], c2 [p2%])."""
+    """Parse CSS Color 5 color-mix(in srgb|srgb-linear|oklab, c1 [p1%], c2 [p2%])."""
     lower = text.lower()
     if not lower.startswith("color-mix(") or _find_matching_paren(text, 9) != len(text) - 1:
         return None
@@ -442,7 +462,7 @@ def _parse_color_mix(text: str, current_color: RGBA | None = None) -> RGBA | Non
     if len(method_tokens) != 2 or method_tokens[0] != "in":
         return None
     color_space = method_tokens[1]
-    if color_space not in {"srgb", "srgb-linear"}:
+    if color_space not in {"srgb", "srgb-linear", "oklab"}:
         return None
 
     comp1 = _parse_color_mix_component(args[1], current_color=current_color)
@@ -476,6 +496,15 @@ def _parse_color_mix(text: str, current_color: RGBA | None = None) -> RGBA | Non
         g = (c1.g * c1.a * w1 + c2.g * c2.a * w2) / a_interp
         b = (c1.b * c1.a * w1 + c2.b * c2.a * w2) / a_interp
         return RGBA(_clamp_byte(r), _clamp_byte(g), _clamp_byte(b), _clamp_alpha(a_interp * alpha_mult))
+
+    if color_space == "oklab":
+        l1, a1, b1 = _rgb_to_oklab(c1.r, c1.g, c1.b)
+        l2, a2, b2 = _rgb_to_oklab(c2.r, c2.g, c2.b)
+        l_mix = (l1 * c1.a * w1 + l2 * c2.a * w2) / a_interp
+        a_mix = (a1 * c1.a * w1 + a2 * c2.a * w2) / a_interp
+        b_mix = (b1 * c1.a * w1 + b2 * c2.a * w2) / a_interp
+        r, g, b = _oklab_to_rgb(l_mix, a_mix, b_mix)
+        return RGBA(r, g, b, _clamp_alpha(a_interp * alpha_mult))
 
     r_lin = (_linearize_channel(c1.r) * c1.a * w1 + _linearize_channel(c2.r) * c2.a * w2) / a_interp
     g_lin = (_linearize_channel(c1.g) * c1.a * w1 + _linearize_channel(c2.g) * c2.a * w2) / a_interp
@@ -984,7 +1013,22 @@ def parse_opacity(value: str) -> float | None:
         return None
 
 
-def parse_css_length_px(value: str) -> float | None:
+def is_important_value(value: str) -> bool:
+    """Return True if a CSS property value carries an !important flag."""
+    return bool(_IMPORTANT_RE.search(value.strip()))
+
+
+def strip_important(value: str) -> str:
+    """Remove trailing !important from a CSS property value."""
+    return _IMPORTANT_RE.sub("", value.strip()).strip()
+
+
+def parse_css_length_px(
+    value: str,
+    *,
+    rem_px: float = 16.0,
+    em_px: float = 16.0,
+) -> float | None:
     """Convert a CSS length value (px, pt, rem, em, or simple calc()) into CSS pixels."""
     cleaned = _IMPORTANT_RE.sub("", value.strip()).strip()
     if cleaned.lower().startswith("calc(") and cleaned.endswith(")"):
@@ -992,13 +1036,13 @@ def parse_css_length_px(value: str) -> float | None:
         tokens = expr.split()
         if not tokens:
             return None
-        total = parse_css_length_px(tokens[0])
+        total = parse_css_length_px(tokens[0], rem_px=rem_px, em_px=em_px)
         if total is None:
             return None
         idx = 1
         while idx + 1 < len(tokens):
             op = tokens[idx]
-            rhs = parse_css_length_px(tokens[idx + 1])
+            rhs = parse_css_length_px(tokens[idx + 1], rem_px=rem_px, em_px=em_px)
             if op not in {"+", "-"} or rhs is None:
                 return None
             total = total + rhs if op == "+" else total - rhs
@@ -1014,24 +1058,36 @@ def parse_css_length_px(value: str) -> float | None:
         return val
     if unit == "pt":
         return val * (96.0 / 72.0)
-    if unit in ("rem", "em"):
-        return val * 16.0
+    if unit == "rem":
+        return val * rem_px
+    if unit == "em":
+        return val * em_px
     return None
 
 
-def parse_font_size_px(font_size: str) -> float | None:
+def parse_font_size_px(
+    font_size: str,
+    *,
+    rem_px: float = 16.0,
+    em_px: float = 16.0,
+) -> float | None:
     """Convert common CSS font-size units (px, pt, rem, em) into pixels."""
-    return parse_css_length_px(font_size)
+    return parse_css_length_px(font_size, rem_px=rem_px, em_px=em_px)
 
 
-def parse_padding_px(decls: dict[str, str]) -> tuple[float, float, float, float]:
+def parse_padding_px(
+    decls: dict[str, str],
+    *,
+    rem_px: float = 16.0,
+    em_px: float = 16.0,
+) -> tuple[float, float, float, float]:
     """Return (top, right, bottom, left) padding in CSS pixels from declarations."""
     top = right = bottom = left = 0.0
     shorthand = decls.get("padding")
     if shorthand:
         cleaned = _IMPORTANT_RE.sub("", shorthand.strip()).strip()
         tokens = cleaned.split()
-        parsed = [parse_css_length_px(tok) for tok in tokens]
+        parsed = [parse_css_length_px(tok, rem_px=rem_px, em_px=em_px) for tok in tokens]
         if parsed and all(v is not None for v in parsed):
             vals = [v for v in parsed if v is not None]
             if len(vals) == 1:
@@ -1046,7 +1102,7 @@ def parse_padding_px(decls: dict[str, str]) -> tuple[float, float, float, float]
                 top, right, bottom, left = vals[0], vals[1], vals[2], vals[3]
     for side, idx in (("padding-top", 0), ("padding-right", 1), ("padding-bottom", 2), ("padding-left", 3)):
         if side in decls:
-            val = parse_css_length_px(decls[side])
+            val = parse_css_length_px(decls[side], rem_px=rem_px, em_px=em_px)
             if val is not None:
                 if idx == 0:
                     top = val
@@ -1113,10 +1169,16 @@ def is_bold_weight(font_weight: str | None) -> bool:
         return False
 
 
-def is_large_text(tag: str, decls: dict[str, str]) -> bool:
+def is_large_text(
+    tag: str,
+    decls: dict[str, str],
+    *,
+    rem_px: float = 16.0,
+    em_px: float = 16.0,
+) -> bool:
     """Determine if element text qualifies as WCAG large text (>=18pt/24px or >=14pt/18.67px bold)."""
     size_str = decls.get("font-size")
-    size_px = parse_font_size_px(size_str) if size_str else None
+    size_px = parse_font_size_px(size_str, rem_px=rem_px, em_px=em_px) if size_str else None
     if size_px is None:
         if tag in ("h1", "h2"):
             return True

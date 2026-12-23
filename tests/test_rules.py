@@ -571,6 +571,49 @@ class RuleEngineTests(unittest.TestCase):
         </html>"""
         self.assertEqual(self._rule_ids(good_html), [])
 
+    def test_css_important_cascade_attr_operators_pseudo_and_rem_em(self) -> None:
+        html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>CSS Cascade &amp; Units</title>
+          <style>
+            :root { font-size: 10px; }
+            .forced { color: #111111 !important; background-color: #ffffff; }
+            #box .forced { color: #bbbbbb; }
+            a[href^="https://"] { color: #cccccc; background-color: #ffffff; }
+            .card:not(.safe) > p { color: #aaaaaa; background-color: #ffffff; }
+            .card:where(.safe) > p { color: #111111; background-color: #ffffff; }
+            .em-parent { font-size: 20px; }
+            .em-btn { width: 1em; height: 1em; }
+            .rem-btn { width: 2rem; height: 2rem; }
+            .large-rem { font-size: 2.5rem; color: #767676; background-color: #ffffff; }
+          </style>
+        </head>
+        <body>
+          <main id="box">
+            <p class="forced" style="color: #cccccc;">!important overrides higher specificity and inline</p>
+            <a href="https://example.org/docs">External low contrast link</a>
+            <div class="card"><p>Matches :not(.safe)</p></div>
+            <div class="card safe"><p>Matches :where(.safe)</p></div>
+            <div class="em-parent">
+              <button type="button" class="em-btn">x</button>
+              <button type="button" class="rem-btn">x</button>
+            </div>
+            <p class="large-rem">2.5rem at 10px root = 25px large text passes AA</p>
+          </main>
+        </body>
+        </html>"""
+        issues = run_rules(parse_html(html), "test.html", html)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in issues],
+            [
+                ("color-contrast", 21),
+                ("color-contrast", 22),
+                ("target-size", 25),
+                ("target-size", 26),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

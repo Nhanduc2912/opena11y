@@ -173,10 +173,26 @@ class ContrastTests(unittest.TestCase):
         self.assertEqual(parse_color("currentcolor", current_color=BLACK), BLACK)
         self.assertIsNone(parse_color("color-mix(in lab, #000, #fff)"))
 
+        # Oklab color-mix interpolation
+        oklab_mid = parse_color("color-mix(in oklab, #000000, #ffffff)")
+        assert oklab_mid is not None
+        self.assertGreater(oklab_mid.r, 80)
+        self.assertLess(oklab_mid.r, 110)
+
         self.assertAlmostEqual(parse_opacity("0.4 !important") or 0.0, 0.4)
         self.assertAlmostEqual(parse_opacity("50%") or 0.0, 0.5)
         self.assertEqual(parse_opacity("1.5"), 1.0)
         self.assertIsNone(parse_opacity("auto"))
+
+    def test_rem_em_scaling_and_important_helpers(self) -> None:
+        from opena11y.contrast import is_important_value, strip_important
+
+        self.assertAlmostEqual(parse_css_length_px("1.5rem", rem_px=20.0) or 0.0, 30.0)
+        self.assertAlmostEqual(parse_css_length_px("2em", em_px=12.0) or 0.0, 24.0)
+        self.assertAlmostEqual(parse_css_length_px("calc(1rem + 0.5em)", rem_px=20.0, em_px=10.0) or 0.0, 25.0)
+        self.assertTrue(is_important_value("#111111 !IMPORTANT"))
+        self.assertFalse(is_important_value("#111111"))
+        self.assertEqual(strip_important(" #111111 !important "), "#111111")
 
     def test_background_shorthand_calc_and_at_rule_scoping(self) -> None:
         self.assertEqual(parse_background_color("#1e293b url('bg.png') no-repeat center / cover"), RGBA(30, 41, 59, 1.0))

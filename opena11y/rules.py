@@ -14,6 +14,7 @@ from opena11y.contrast import (
     composite_over,
     contrast_ratio,
     extract_css_variables,
+    is_important_value,
     is_large_text,
     load_stylesheet_file,
     meets_wcag_aa,
@@ -21,11 +22,13 @@ from opena11y.contrast import (
     parse_color,
     parse_css_length_px,
     parse_declarations,
+    parse_font_size_px,
     parse_opacity,
     parse_padding_px,
     parse_stylesheet_rules,
     resolve_declarations_vars,
     split_css_tokens,
+    strip_important,
 )
 from opena11y.models import Issue, RuleInfo, Severity
 from opena11y.parser import HtmlNode
@@ -1140,31 +1143,145 @@ def _collect_stylesheet_rules(root: HtmlNode, file_path: str = "") -> dict[str, 
     return merged
 
 
-_ATTR_SEL_RE = re.compile(r"""\[([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]""")
+_ATTR_SEL_RE = re.compile(
+    r"""\[([a-zA-Z0-9_:-]+)(?:\s*(~|\||\^|\$|\*)?=\s*(?:"([^"]*)"|'([^']*)'|([^\]]*?))(?:\s+([iIsS]))?)?\s*\]"""
+)
+_STATIC_PSEUDO_CLASSES = frozenset({"root", "disabled", "enabled", "checked", "empty"})
+_FUNC_PSEUDO_RE = re.compile(r"^:(not|is|where)\(", re.IGNORECASE)
+_SIMPLE_PSEUDO_RE = re.compile(r"^:([a-zA-Z0-9_-]+)")
+
+
+def _split_selector_list_commas(text: str) -> list[str]:
+    """Split a selector argument list (e.g. inside :is()/:not()) on top-level commas."""
+    parts: list[str] = []
+    paren_depth = 0
+    bracket_depth = 0
+    in_quote: str | None = None
+    start = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+        else:
+            if ch in ("'", '"'):
+                in_quote = ch
+            elif ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]":
+                bracket_depth = max(0, bracket_depth - 1)
+            elif ch == "," and paren_depth == 0 and bracket_depth == 0:
+                part = text[start:i].strip()
+                if part:
+                    parts.append(part)
+                start = i + 1
+        i += 1
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _read_selector_paren(text: str, open_idx: int) -> int:
+    depth = 0
+    bracket_depth = 0
+    in_quote: str | None = None
+    i = open_idx
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+        else:
+            if ch in ("'", '"'):
+                in_quote = ch
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]":
+                bracket_depth = max(0, bracket_depth - 1)
+            elif bracket_depth == 0:
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        return i
+        i += 1
+    return -1
+
+
+def _matches_attr_selector(node: HtmlNode, attr_m: re.Match[str]) -> bool:
+    attr_name = attr_m.group(1).lower()
+    if not node.has_attr(attr_name):
+        return False
+    raw_expected = (
+        attr_m.group(3)
+        if attr_m.group(3) is not None
+        else (attr_m.group(4) if attr_m.group(4) is not None else attr_m.group(5))
+    )
+    if raw_expected is None:
+        return True
+    op = attr_m.group(2) or "="
+    flag = (attr_m.group(6) or "").lower()
+    raw_actual = node.attr(attr_name) or ""
+    if flag == "s":
+        actual = raw_actual.strip()
+        expected = raw_expected.strip()
+    else:
+        actual = raw_actual.strip().lower()
+        expected = raw_expected.strip().lower()
+
+    if op == "=":
+        return actual == expected
+    if op == "~":
+        return bool(expected) and expected in actual.split()
+    if op == "|":
+        return actual == expected or actual.startswith(expected + "-")
+    if op == "^":
+        return bool(expected) and actual.startswith(expected)
+    if op == "$":
+        return bool(expected) and actual.endswith(expected)
+    if op == "*":
+        return bool(expected) and expected in actual
+    return False
+
+
+def _matches_simple_pseudo(node: HtmlNode, pseudo: str) -> bool | None:
+    p = pseudo.lower()
+    if p == "root":
+        return node.tag == "html"
+    if p == "disabled":
+        return node.tag in {"button", "input", "select", "textarea", "option", "optgroup", "fieldset"} and node.has_attr("disabled")
+    if p == "enabled":
+        return node.tag in {"button", "input", "select", "textarea", "option", "optgroup", "fieldset"} and not node.has_attr("disabled")
+    if p == "checked":
+        return node.tag in {"input", "option"} and (node.has_attr("checked") or node.has_attr("selected"))
+    if p == "empty":
+        return not node.children and not node.text_parts
+    return None
 
 
 def _matches_compound_selector(node: HtmlNode, compound: str) -> tuple[int, int, int] | None:
-    """Match a single compound CSS selector (tag#id.cls[attr=val]) and return specificity."""
+    """Match a single compound CSS selector (tag#id.cls[attr=val]:pseudo) and return specificity."""
     if not compound or node.tag.startswith("#"):
         return None
     rest = compound.strip()
     id_count = 0
     class_attr_count = 0
     tag_count = 0
-
-    for attr_m in _ATTR_SEL_RE.finditer(rest):
-        attr_name = attr_m.group(1).lower()
-        if attr_m.group(2) is not None or attr_m.group(3) is not None or attr_m.group(4) is not None:
-            expected = (attr_m.group(2) if attr_m.group(2) is not None else (
-                attr_m.group(3) if attr_m.group(3) is not None else attr_m.group(4)
-            )).strip().lower()
-            actual = (node.attr(attr_name) or "").strip().lower()
-            if not node.has_attr(attr_name) or actual != expected:
-                return None
-        elif not node.has_attr(attr_name):
-            return None
-        class_attr_count += 1
-    rest = _ATTR_SEL_RE.sub("", rest)
 
     tag_m = re.match(r"^(\*|[a-zA-Z][a-zA-Z0-9-]*)", rest)
     if tag_m:
@@ -1191,45 +1308,189 @@ def _matches_compound_selector(node: HtmlNode, compound: str) -> tuple[int, int,
                 return None
             class_attr_count += 1
             rest = rest[m.end():]
+        elif rest[0] == "[":
+            attr_m = _ATTR_SEL_RE.match(rest)
+            if not attr_m or not _matches_attr_selector(node, attr_m):
+                return None
+            class_attr_count += 1
+            rest = rest[attr_m.end():]
+        elif rest[0] == ":":
+            if rest.startswith("::"):
+                return None
+            func_m = _FUNC_PSEUDO_RE.match(rest)
+            if func_m:
+                pseudo_name = func_m.group(1).lower()
+                open_paren = func_m.end() - 1
+                close_paren = _read_selector_paren(rest, open_paren)
+                if close_paren == -1:
+                    return None
+                inner = rest[open_paren + 1 : close_paren].strip()
+                branches = _split_selector_list_commas(inner)
+                if not branches:
+                    return None
+                branch_specs = [_match_selector_specificity(node, br) for br in branches]
+                if pseudo_name == "not":
+                    if any(sp is not None for sp in branch_specs):
+                        return None
+                    # Dynamic/unknown inner pseudo-classes (e.g. :not(:focus-visible)) should not match static styles
+                    if any(":" in br and not any(f":{p}" in br.lower() for p in _STATIC_PSEUDO_CLASSES) and not _FUNC_PSEUDO_RE.search(br) for br in branches):
+                        return None
+                    # Compute specificity from inner branches (max specificity)
+                    all_specs = []
+                    for br in branches:
+                        sp = _estimate_selector_specificity(br)
+                        if sp is None:
+                            return None
+                        all_specs.append(sp)
+                    max_sp = max(all_specs)
+                    id_count += max_sp[0]
+                    class_attr_count += max_sp[1]
+                    tag_count += max_sp[2]
+                elif pseudo_name == "is":
+                    matched_specs = [sp for sp in branch_specs if sp is not None]
+                    if not matched_specs:
+                        return None
+                    max_sp = max(matched_specs)
+                    id_count += max_sp[0]
+                    class_attr_count += max_sp[1]
+                    tag_count += max_sp[2]
+                else:  # :where(...) has zero specificity
+                    if not any(sp is not None for sp in branch_specs):
+                        return None
+                rest = rest[close_paren + 1 :]
+                continue
+
+            simple_m = _SIMPLE_PSEUDO_RE.match(rest)
+            if not simple_m:
+                return None
+            matched_pseudo = _matches_simple_pseudo(node, simple_m.group(1))
+            if matched_pseudo is not True:
+                return None
+            class_attr_count += 1
+            rest = rest[simple_m.end():]
         else:
             return None
 
     return (id_count, class_attr_count, tag_count)
 
 
-def _match_selector_specificity(node: HtmlNode, selector: str) -> tuple[int, int, int] | None:
-    """Match a simple, compound, child (>), or descendant CSS selector against node."""
-    if ":" in selector:
+def _estimate_selector_specificity(selector: str) -> tuple[int, int, int] | None:
+    """Estimate specificity of a selector even when it does not match the current node."""
+    tokens = _tokenize_complex_selector(selector)
+    if not tokens:
         return None
-    # Split outside [...] brackets on '>' and whitespace
+    total = [0, 0, 0]
+    for tok in tokens:
+        if tok == ">":
+            continue
+        rest = tok
+        tag_m = re.match(r"^(\*|[a-zA-Z][a-zA-Z0-9-]*)", rest)
+        if tag_m:
+            if tag_m.group(1) != "*":
+                total[2] += 1
+            rest = rest[tag_m.end():]
+        while rest:
+            if rest[0] == "#":
+                m = re.match(r"^#([a-zA-Z0-9_-]+)", rest)
+                if not m:
+                    return None
+                total[0] += 1
+                rest = rest[m.end():]
+            elif rest[0] == ".":
+                m = re.match(r"^\.([a-zA-Z0-9_-]+)", rest)
+                if not m:
+                    return None
+                total[1] += 1
+                rest = rest[m.end():]
+            elif rest[0] == "[":
+                attr_m = _ATTR_SEL_RE.match(rest)
+                if not attr_m:
+                    return None
+                total[1] += 1
+                rest = rest[attr_m.end():]
+            elif rest[0] == ":":
+                func_m = _FUNC_PSEUDO_RE.match(rest)
+                if func_m:
+                    close_paren = _read_selector_paren(rest, func_m.end() - 1)
+                    if close_paren == -1:
+                        return None
+                    if func_m.group(1).lower() != "where":
+                        inner = rest[func_m.end() : close_paren]
+                        sub_specs = [_estimate_selector_specificity(b) for b in _split_selector_list_commas(inner)]
+                        valid = [s for s in sub_specs if s is not None]
+                        if valid:
+                            mx = max(valid)
+                            total[0] += mx[0]
+                            total[1] += mx[1]
+                            total[2] += mx[2]
+                    rest = rest[close_paren + 1 :]
+                    continue
+                simple_m = _SIMPLE_PSEUDO_RE.match(rest)
+                if not simple_m:
+                    return None
+                if simple_m.group(1).lower() not in _STATIC_PSEUDO_CLASSES:
+                    return None
+                total[1] += 1
+                rest = rest[simple_m.end():]
+            else:
+                return None
+    return (total[0], total[1], total[2])
+
+
+def _tokenize_complex_selector(selector: str) -> list[str]:
+    """Split a complex selector outside [...] and (...) on '>' and whitespace."""
     tokens: list[str] = []
     bracket_depth = 0
+    paren_depth = 0
+    in_quote: str | None = None
     buf: list[str] = []
     i = 0
     n = len(selector)
     while i < n:
         ch = selector[i]
-        if ch == "[":
-            bracket_depth += 1
+        if in_quote is not None:
             buf.append(ch)
-        elif ch == "]":
-            bracket_depth = max(0, bracket_depth - 1)
-            buf.append(ch)
-        elif bracket_depth == 0 and ch == ">":
-            if buf:
-                tokens.append("".join(buf))
-                buf = []
-            tokens.append(">")
-        elif bracket_depth == 0 and ch.isspace():
-            if buf:
-                tokens.append("".join(buf))
-                buf = []
+            if ch == "\\" and i + 1 < n:
+                i += 1
+                buf.append(selector[i])
+            elif ch == in_quote:
+                in_quote = None
         else:
-            buf.append(ch)
+            if ch in ("'", '"'):
+                in_quote = ch
+                buf.append(ch)
+            elif ch == "[":
+                bracket_depth += 1
+                buf.append(ch)
+            elif ch == "]":
+                bracket_depth = max(0, bracket_depth - 1)
+                buf.append(ch)
+            elif ch == "(":
+                paren_depth += 1
+                buf.append(ch)
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+                buf.append(ch)
+            elif bracket_depth == 0 and paren_depth == 0 and ch == ">":
+                if buf:
+                    tokens.append("".join(buf))
+                    buf = []
+                tokens.append(">")
+            elif bracket_depth == 0 and paren_depth == 0 and ch.isspace():
+                if buf:
+                    tokens.append("".join(buf))
+                    buf = []
+            else:
+                buf.append(ch)
         i += 1
     if buf:
         tokens.append("".join(buf))
+    return tokens
 
+
+def _match_selector_specificity(node: HtmlNode, selector: str) -> tuple[int, int, int] | None:
+    """Match a simple, compound, child (>), or descendant CSS selector against node."""
+    tokens = _tokenize_complex_selector(selector)
     if not tokens:
         return None
 
@@ -1296,13 +1557,79 @@ def _node_css_declarations(node: HtmlNode, sheet_rules: dict[str, dict[str, str]
         if spec is not None:
             matched.append((spec, order, rule_decls))
     matched.sort(key=lambda item: (item[0], item[1]))
-    decls: dict[str, str] = {}
+
+    normal_decls: dict[str, str] = {}
+    important_decls: dict[str, str] = {}
     for _, _, rule_decls in matched:
-        decls.update(rule_decls)
+        for prop, val in rule_decls.items():
+            if is_important_value(val):
+                important_decls[prop] = strip_important(val)
+            else:
+                normal_decls[prop] = val
+
     inline = node.attr("style")
     if inline:
-        decls.update(parse_declarations(inline))
-    return decls
+        for prop, val in parse_declarations(inline).items():
+            if is_important_value(val):
+                important_decls[prop] = strip_important(val)
+            else:
+                normal_decls[prop] = val
+
+    return {**normal_decls, **important_decls}
+
+
+def _resolve_root_font_px(root: HtmlNode, sheet_rules: dict[str, dict[str, str]], root_vars: dict[str, str]) -> float:
+    html_node = next((n for n in root.walk() if n.tag == "html"), None)
+    if html_node is not None:
+        raw_decls = _node_css_declarations(html_node, sheet_rules)
+        decls = resolve_declarations_vars(raw_decls, root_vars)
+        if "font-size" in decls:
+            px = parse_font_size_px(decls["font-size"], rem_px=16.0, em_px=16.0)
+            if px is not None and px > 0:
+                return px
+    for sel in (":root", "html"):
+        raw = sheet_rules.get(sel)
+        if raw and "font-size" in raw:
+            decls = resolve_declarations_vars(raw, root_vars)
+            px = parse_font_size_px(decls["font-size"], rem_px=16.0, em_px=16.0)
+            if px is not None and px > 0:
+                return px
+    return 16.0
+
+
+def _resolve_node_font_px(
+    decls: dict[str, str],
+    parent_font_px: float,
+    root_font_px: float,
+) -> float:
+    if "font-size" in decls:
+        px = parse_font_size_px(decls["font-size"], rem_px=root_font_px, em_px=parent_font_px)
+        if px is not None and px > 0:
+            return px
+    return parent_font_px
+
+
+def _walk_nodes_with_context(
+    root: HtmlNode,
+    sheet_rules: dict[str, dict[str, str]],
+) -> list[tuple[HtmlNode, dict[str, str], dict[str, str], float, float]]:
+    """Walk DOM tree collecting declarations, CSS vars, root font px, and computed node font px."""
+    results: list[tuple[HtmlNode, dict[str, str], dict[str, str], float, float]] = []
+    root_vars = collect_root_variables(sheet_rules)
+    root_font_px = _resolve_root_font_px(root, sheet_rules, root_vars)
+
+    def _visit(node: HtmlNode, inherited_vars: dict[str, str], parent_font_px: float) -> None:
+        raw_decls = _node_css_declarations(node, sheet_rules)
+        local_vars = extract_css_variables(raw_decls)
+        node_vars = {**inherited_vars, **local_vars} if local_vars else inherited_vars
+        resolved_decls = resolve_declarations_vars(raw_decls, node_vars)
+        node_font_px = _resolve_node_font_px(resolved_decls, parent_font_px, root_font_px)
+        results.append((node, resolved_decls, node_vars, root_font_px, node_font_px))
+        for child in node.children:
+            _visit(child, node_vars, node_font_px)
+
+    _visit(root, root_vars, root_font_px)
+    return results
 
 
 def _walk_nodes_with_decls(
@@ -1310,25 +1637,16 @@ def _walk_nodes_with_decls(
     sheet_rules: dict[str, dict[str, str]],
 ) -> list[tuple[HtmlNode, dict[str, str], dict[str, str]]]:
     """Walk DOM tree collecting resolved declarations and inherited CSS variables per node."""
-    results: list[tuple[HtmlNode, dict[str, str], dict[str, str]]] = []
-    root_vars = collect_root_variables(sheet_rules)
-
-    def _visit(node: HtmlNode, inherited_vars: dict[str, str]) -> None:
-        raw_decls = _node_css_declarations(node, sheet_rules)
-        local_vars = extract_css_variables(raw_decls)
-        node_vars = {**inherited_vars, **local_vars} if local_vars else inherited_vars
-        resolved_decls = resolve_declarations_vars(raw_decls, node_vars)
-        results.append((node, resolved_decls, node_vars))
-        for child in node.children:
-            _visit(child, node_vars)
-
-    _visit(root, root_vars)
-    return results
+    return [
+        (node, resolved_decls, node_vars)
+        for node, resolved_decls, node_vars, _, _ in _walk_nodes_with_context(root, sheet_rules)
+    ]
 
 
 def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     sheet_rules = _collect_stylesheet_rules(root, file_path)
     root_vars = collect_root_variables(sheet_rules)
+    root_font_px = _resolve_root_font_px(root, sheet_rules, root_vars)
     issues: list[Issue] = []
 
     def visit(
@@ -1339,6 +1657,7 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
         has_explicit_color: bool,
         inherited_vars: dict[str, str],
         inherited_opacity: float,
+        parent_font_px: float,
     ) -> None:
         if node.tag in {"head", "script", "style", "noscript", "template", "svg"} or _is_hidden_node(node):
             return
@@ -1351,6 +1670,7 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
         bg = inherited_bg
         explicit = has_explicit_color
         opacity = inherited_opacity
+        node_font_px = _resolve_node_font_px(decls, parent_font_px, root_font_px)
 
         if "opacity" in decls:
             parsed_opacity = parse_opacity(decls["opacity"])
@@ -1383,10 +1703,15 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
         for prop in ("font-size", "font-weight"):
             if prop in decls:
                 merged_font[prop] = decls[prop]
+        if "font-size" in merged_font and (
+            "font-size" in decls or merged_font["font-size"] != f"{node_font_px:g}px"
+        ):
+            if parse_font_size_px(merged_font["font-size"], rem_px=root_font_px, em_px=parent_font_px) is not None:
+                merged_font["font-size"] = f"{node_font_px:g}px"
 
         if explicit and node.text_parts and not node.tag.startswith("#"):
             effective_fg = RGBA(fg.r, fg.g, fg.b, fg.a * opacity) if opacity < 1.0 else fg
-            large = is_large_text(node.tag, merged_font)
+            large = is_large_text(node.tag, merged_font, rem_px=root_font_px, em_px=node_font_px)
             ratio = contrast_ratio(effective_fg, bg)
             if not meets_wcag_aa(ratio, large_text=large):
                 required = 3.0 if large else 4.5
@@ -1400,9 +1725,9 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
                 ))
 
         for child in node.children:
-            visit(child, fg, bg, merged_font, explicit, node_vars, opacity)
+            visit(child, fg, bg, merged_font, explicit, node_vars, opacity, node_font_px)
 
-    visit(root, BLACK, WHITE, {}, False, root_vars, 1.0)
+    visit(root, BLACK, WHITE, {}, False, root_vars, 1.0, root_font_px)
     return issues
 
 
@@ -1442,17 +1767,17 @@ def check_target_size(root: HtmlNode, file_path: str, lines: list[str]) -> list[
     sheet_rules = _collect_stylesheet_rules(root, file_path)
     issues: list[Issue] = []
 
-    for node, decls, _ in _walk_nodes_with_decls(root, sheet_rules):
+    for node, decls, _, root_font_px, node_font_px in _walk_nodes_with_context(root, sheet_rules):
         if _is_hidden_node(node) or not _is_interactive_target(node):
             continue
-        raw_w = parse_css_length_px(decls["width"]) if "width" in decls else None
-        raw_h = parse_css_length_px(decls["height"]) if "height" in decls else None
+        raw_w = parse_css_length_px(decls["width"], rem_px=root_font_px, em_px=node_font_px) if "width" in decls else None
+        raw_h = parse_css_length_px(decls["height"], rem_px=root_font_px, em_px=node_font_px) if "height" in decls else None
         if raw_w is None and raw_h is None:
             continue
 
-        min_w = parse_css_length_px(decls["min-width"]) if "min-width" in decls else None
-        min_h = parse_css_length_px(decls["min-height"]) if "min-height" in decls else None
-        pad_t, pad_r, pad_b, pad_l = parse_padding_px(decls)
+        min_w = parse_css_length_px(decls["min-width"], rem_px=root_font_px, em_px=node_font_px) if "min-width" in decls else None
+        min_h = parse_css_length_px(decls["min-height"], rem_px=root_font_px, em_px=node_font_px) if "min-height" in decls else None
+        pad_t, pad_r, pad_b, pad_l = parse_padding_px(decls, rem_px=root_font_px, em_px=node_font_px)
         box_sizing = (decls.get("box-sizing") or "").lower().replace("!important", "").strip()
         is_border_box = box_sizing == "border-box"
 
