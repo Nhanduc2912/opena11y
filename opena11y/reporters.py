@@ -87,12 +87,17 @@ def format_json(summary: AuditSummary) -> str:
 
 def format_markdown(summary: AuditSummary) -> str:
     """Format an AuditSummary as a Markdown report."""
+    sev_summary = ", ".join(
+        f"{sev}={summary.counts_by_severity.get(sev, 0)}"
+        for sev in ("critical", "serious", "moderate", "minor")
+    )
     lines = [
         "# OpenA11y Accessibility Report",
         "",
         f"- **Files scanned:** {len(summary.files)}",
         f"- **Average Score:** {summary.average_score}/100",
         f"- **Total Issues:** {summary.total_issues}",
+        f"- **By severity:** {sev_summary}",
         "",
     ]
     for report in summary.files:
@@ -104,8 +109,10 @@ def format_markdown(summary: AuditSummary) -> str:
         lines.append("| Line | Severity | Rule | WCAG | Message |")
         lines.append("|---:|---|---|---|---|")
         for issue in report.issues:
+            safe_wcag = issue.wcag.replace("|", "\\|")
+            safe_msg = issue.message.replace("|", "\\|")
             lines.append(
-                f"| {issue.line} | {issue.severity.value} | `{issue.rule_id}` | {issue.wcag} | {issue.message} |"
+                f"| {issue.line} | {issue.severity.value} | `{issue.rule_id}` | {safe_wcag} | {safe_msg} |"
             )
         lines.append("")
     return "\n".join(lines)
@@ -441,6 +448,7 @@ def format_html(summary: AuditSummary) -> str:
       <div class="filters" role="group" aria-label="Filter issues by severity">
         <button type="button" class="filter-btn sev-btn" aria-pressed="true" data-filter="all">All ({summary.total_issues})</button>
         {filter_buttons}
+        <button type="button" class="filter-btn" id="reset-filters">Reset</button>
         <div class="search-box">
           <label for="issue-search">Search</label>
           <input id="issue-search" type="search" placeholder="Filter rule, message, or file...">
@@ -512,11 +520,52 @@ def format_html(summary: AuditSummary) -> str:
       if (searchInput) {{
         searchInput.addEventListener('input', applyFilters);
       }}
+
+      var resetBtn = document.getElementById('reset-filters');
+      if (resetBtn) {{
+        resetBtn.addEventListener('click', function () {{
+          activeSeverity = 'all';
+          activeRule = '';
+          if (searchInput) {{ searchInput.value = ''; }}
+          document.querySelectorAll('[data-filter]').forEach(function (other) {{
+            other.setAttribute('aria-pressed', String(other.getAttribute('data-filter') === 'all'));
+          }});
+          document.querySelectorAll('[data-rule-filter]').forEach(function (other) {{
+            other.setAttribute('aria-pressed', 'false');
+          }});
+          applyFilters();
+        }});
+      }}
     }})();
   </script>
 </body>
 </html>
 """
+
+
+def format_fix_json(previews: list[FileFixPreview], *, applied: bool = False) -> str:
+    """Format proposed or applied auto-fixes as pretty-printed JSON."""
+    payload = {
+        "mode": "apply" if applied else "dry-run",
+        "total_files": len(previews),
+        "total_changes": sum(len(p.changes) for p in previews),
+        "files": [
+            {
+                "file_path": preview.file_path,
+                "changes": [
+                    {
+                        "rule_id": ch.rule_id,
+                        "line": ch.line,
+                        "description": ch.description,
+                    }
+                    for ch in preview.changes
+                ],
+                "unified_diff": preview.unified_diff,
+            }
+            for preview in previews
+        ],
+    }
+    return json.dumps(payload, indent=2)
 
 
 def _render_diff_lines_html(unified_diff: str) -> str:

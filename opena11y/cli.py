@@ -14,6 +14,7 @@ from opena11y.fixer import fix_path, interactive_fix, preview_fixes
 from opena11y.models import AuditSummary, Severity
 from opena11y.reporters import (
     format_fix_diff_html,
+    format_fix_json,
     format_github,
     format_html,
     format_json,
@@ -110,7 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
     fix_cmd.add_argument("--diff", action="store_true", help="Output unified diff preview for proposed fixes.")
     fix_cmd.add_argument(
         "--format",
-        choices=["text", "diff", "html"],
+        choices=["text", "diff", "html", "json"],
         default="text",
         help="Fix preview output format (default: text).",
     )
@@ -312,6 +313,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         fmt = "diff" if args.diff and args.format == "text" else args.format
         if fmt == "html":
             _emit_output(format_fix_diff_html(previews), args.output)
+            return 0
+        if fmt == "json":
+            _emit_output(format_fix_json(previews, applied=bool(args.apply)), args.output)
             return 0
         if not changes:
             print("No safe auto-fixes needed.")

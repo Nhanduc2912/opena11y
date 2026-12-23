@@ -83,6 +83,12 @@ class CliTests(unittest.TestCase):
             self.assertTrue(html_out.exists())
             self.assertIn("OpenA11y Auto-Fix Diff Preview", html_out.read_text(encoding="utf-8"))
 
+        code_json, out_json = self._run("fix", str(EXAMPLES_DIR / "bad_page.html"), "--format", "json")
+        self.assertEqual(code_json, 0)
+        fix_payload = json.loads(out_json)
+        self.assertEqual(fix_payload["mode"], "dry-run")
+        self.assertEqual(fix_payload["total_changes"], 3)
+
     def test_scan_watch_mode_initial_scan_and_interrupt(self) -> None:
         with patch("opena11y.scanner.time.sleep", side_effect=KeyboardInterrupt):
             code, out = self._run("scan", str(EXAMPLES_DIR / "good_page.html"), "--watch", "--interval", "0.1")

@@ -12,7 +12,7 @@ from opena11y.cli import main
 from opena11y.fixer import preview_fixes
 from opena11y.models import AuditSummary, FileReport, Issue, Severity
 from opena11y.parser import parse_html
-from opena11y.reporters import format_fix_diff_html, format_github, format_html, format_junit, format_sarif
+from opena11y.reporters import format_fix_diff_html, format_fix_json, format_github, format_html, format_junit, format_markdown, format_sarif
 from opena11y.rules import RULES_REGISTRY, run_rules
 
 
@@ -193,6 +193,43 @@ class ReporterTests(unittest.TestCase):
             self.assertEqual(code, 0)
             parsed = ET.fromstring(junit_out.read_text(encoding="utf-8"))
             self.assertEqual(parsed.attrib["failures"], "10")
+
+    def test_fix_json_and_markdown_pipe_escaping(self) -> None:
+        examples = Path(__file__).resolve().parent.parent / "examples"
+        previews = preview_fixes(examples / "bad_page.html")
+        raw_json = format_fix_json(previews, applied=False)
+        parsed = json.loads(raw_json)
+        self.assertEqual(parsed["mode"], "dry-run")
+        self.assertEqual(parsed["total_files"], 1)
+        self.assertEqual(parsed["total_changes"], 3)
+        self.assertIn("unified_diff", parsed["files"][0])
+
+        summary = AuditSummary(
+            files=[
+                FileReport(
+                    file_path="pipe.html",
+                    score=90,
+                    issues=[
+                        Issue(
+                            rule_id="td-headers-attr",
+                            severity=Severity.SERIOUS,
+                            wcag="1.3.1 (Level A)",
+                            message="Bad pipe | inside message",
+                            suggestion="Fix.",
+                            file_path="pipe.html",
+                            line=3,
+                            column=2,
+                        )
+                    ],
+                )
+            ],
+            total_issues=1,
+            average_score=90,
+            counts_by_severity={"critical": 0, "serious": 1, "moderate": 0, "minor": 0},
+        )
+        md = format_markdown(summary)
+        self.assertIn("**By severity:** critical=0, serious=1, moderate=0, minor=0", md)
+        self.assertIn("Bad pipe \\| inside message", md)
 
 
 if __name__ == "__main__":

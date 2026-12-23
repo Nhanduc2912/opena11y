@@ -49,3 +49,9 @@
 - [x] New WCAG 2.1/2.2 rules: `clickable-non-interactive`, `dialog-name`, `list-structure`, `object-alt`, `no-marquee-blink`, `input-image-alt`, plus `<input type="button">` checks in `button-name`
 - [x] JSX/Vue click & keyboard event normalization, static template literals, underscore `lang` tag auto-fix, and `.opena11yignore`/`.opena11y.json` support in `fix`
 - [x] JUnit XML reporter (`--format junit`) and `--severity` / `--wcag` filters on `opena11y rules`
+
+## Phase 9: CSS Cascade Precision, Structural/Media Rules & JSON Fix Reporting (Complete)
+- [x] CSS `!important` cascade precedence, attribute operators (`^=`, `$=`, `*=`, `~=`, `|=`), `:not()`/`:is()`/`:where()` & static pseudo-classes, `rem`/`em` font-size inheritance, and `color-mix(in oklab, ...)`
+- [x] New WCAG 2.1/2.2 rules: `definition-list`, `area-alt`, `server-image-map`, `td-headers-attr`, `role-img-alt`, `accesskey-duplicate`, and `meter-progressbar-name`
+- [x] JSX boolean attribute whitespace preservation, template-literal `>` handling, Vue `:style` bindings, and hardened auto-fixer boundaries (`scope="column"` -> `scope="col"`, semicolon viewport directives)
+- [x] Machine-readable `opena11y fix --format json` output, Markdown severity summaries & pipe escaping, and interactive HTML report filter reset
