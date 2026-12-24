@@ -21,6 +21,7 @@ class OpenA11yConfig:
     fail_on: str | None = None
     default_lang: str | None = None
     include_templates: bool = False
+    min_score: int | None = None
     base_dir: Path | None = None
 
 
@@ -58,6 +59,7 @@ def load_config(target: Path, config_path: Path | None = None) -> OpenA11yConfig
     fail_on: str | None = None
     default_lang: str | None = None
     include_templates = False
+    min_score: int | None = None
     base_dir = target.resolve() if target.is_dir() else target.resolve().parent
 
     if cfg_file is not None:
@@ -86,6 +88,10 @@ def load_config(target: Path, config_path: Path | None = None) -> OpenA11yConfig
             default_lang = raw["defaultLang"].strip()
         if isinstance(raw.get("includeTemplates"), bool):
             include_templates = raw["includeTemplates"]
+        if isinstance(raw.get("minScore"), int) and not isinstance(raw.get("minScore"), bool):
+            val = raw["minScore"]
+            if 0 <= val <= 100:
+                min_score = val
 
     ignore_file = _search_upwards(target, IGNORE_FILENAME)
     if ignore_file is not None:
@@ -97,6 +103,7 @@ def load_config(target: Path, config_path: Path | None = None) -> OpenA11yConfig
         fail_on=fail_on,
         default_lang=default_lang,
         include_templates=include_templates,
+        min_score=min_score,
         base_dir=base_dir,
     )
 

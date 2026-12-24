@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import html
+import io
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -83,6 +85,40 @@ def format_json(summary: AuditSummary) -> str:
         ],
     }
     return json.dumps(payload, indent=2)
+
+
+def format_csv(summary: AuditSummary) -> str:
+    """Format an AuditSummary as RFC 4180 CSV rows for spreadsheets and issue trackers."""
+    buf = io.StringIO(newline="")
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow([
+        "file_path",
+        "score",
+        "line",
+        "column",
+        "severity",
+        "rule_id",
+        "wcag",
+        "message",
+        "suggestion",
+        "snippet",
+    ])
+    for report in summary.files:
+        norm_path = _normalize_uri(report.file_path)
+        for issue in report.issues:
+            writer.writerow([
+                norm_path,
+                report.score,
+                issue.line,
+                issue.column,
+                issue.severity.value,
+                issue.rule_id,
+                issue.wcag,
+                issue.message,
+                issue.suggestion,
+                issue.snippet,
+            ])
+    return buf.getvalue().rstrip("\n")
 
 
 def format_markdown(summary: AuditSummary) -> str:

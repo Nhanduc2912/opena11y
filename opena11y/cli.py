@@ -9,10 +9,11 @@ from pathlib import Path
 from typing import Sequence
 
 from opena11y import __version__
-from opena11y.config import load_config
+from opena11y.config import CONFIG_FILENAME, IGNORE_FILENAME, load_config
 from opena11y.fixer import fix_path, interactive_fix, preview_fixes
 from opena11y.models import AuditSummary, Severity
 from opena11y.reporters import (
+    format_csv,
     format_fix_diff_html,
     format_fix_json,
     format_github,
@@ -40,7 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan_cmd.add_argument("target", type=Path, help="HTML file or directory to scan.")
     scan_cmd.add_argument(
         "--format",
-        choices=["text", "json", "md", "sarif", "html", "github", "junit"],
+        choices=["text", "json", "md", "csv", "sarif", "html", "github", "junit"],
         default="text",
         help="Output report format.",
     )
@@ -56,6 +57,13 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["critical", "serious", "moderate", "minor", "none"],
         default=None,
         help="Exit non-zero if issues at or above this severity are found (default: config or serious).",
+    )
+    scan_cmd.add_argument(
+        "--min-score",
+        type=int,
+        default=None,
+        metavar="SCORE",
+        help="Exit non-zero if average audit score is below this 0-100 threshold.",
     )
     scan_cmd.add_argument(
         "--config",
@@ -145,6 +153,26 @@ def build_parser() -> argparse.ArgumentParser:
         default="text",
         help="Output format for rules (default: text).",
     )
+
+    init_cmd = subparsers.add_parser("init", help="Create starter .opena11y.json and .opena11yignore files.")
+    init_cmd.add_argument("target", nargs="?", type=Path, default=Path("."), help="Target directory (default: current directory).")
+    init_cmd.add_argument("--lang", default="en", help="Default BCP 47 language tag (default: en).")
+    init_cmd.add_argument(
+        "--fail-on",
+        choices=["critical", "serious", "moderate", "minor", "none"],
+        default="serious",
+        help="Default fail-on severity gate (default: serious).",
+    )
+    init_cmd.add_argument(
+        "--templates",
+        action="store_true",
+        help="Enable scanning of .jsx, .tsx, .vue, and .svelte templates by default.",
+    )
+    init_cmd.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing .opena11y.json and .opena11yignore files.",
+    )
     return parser
 
 
@@ -161,6 +189,8 @@ def _render_scan_report(summary: AuditSummary, fmt: str) -> str:
         return format_json(summary)
     if fmt == "md":
         return format_markdown(summary)
+    if fmt == "csv":
+        return format_csv(summary)
     if fmt == "sarif":
         return format_sarif(summary)
     if fmt == "html":
@@ -239,7 +269,38 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{rule.rule_id:<28} [{rule.severity.value:<8}] WCAG {rule.wcag:<18} {rule.title}")
         return 0
 
+    if args.command == "init":
+        target_dir = args.target
+        if target_dir.exists() and not target_dir.is_dir():
+            print(f"Error: Target must be a directory: {target_dir}")
+            return 2
+        target_dir.mkdir(parents=True, exist_ok=True)
+        cfg_file = target_dir / CONFIG_FILENAME
+        ignore_file = target_dir / IGNORE_FILENAME
+        cfg_payload = {
+            "rules": {},
+            "ignore": ["dist/**", "build/**", "node_modules/**", "vendor/**"],
+            "failOn": args.fail_on,
+            "defaultLang": args.lang,
+            "includeTemplates": bool(args.templates),
+        }
+        ignore_content = "# OpenA11y ignore patterns\ndist/**\nbuild/**\nnode_modules/**\nvendor/**\n"
+
+        for path_obj, content in (
+            (cfg_file, json.dumps(cfg_payload, indent=2) + "\n"),
+            (ignore_file, ignore_content),
+        ):
+            if path_obj.exists() and not args.force:
+                print(f"[Skipped] {path_obj} already exists (use --force to overwrite).")
+            else:
+                path_obj.write_text(content, encoding="utf-8")
+                print(f"[Created] {path_obj}")
+        return 0
+
     if args.command == "scan":
+        if args.min_score is not None and not (0 <= args.min_score <= 100):
+            print("Error: --min-score must be between 0 and 100.")
+            return 2
         try:
             cli_disabled = _resolve_cli_disabled_rules(args.rule, args.disable_rule)
         except ValueError as exc:
@@ -293,7 +354,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         rendered = _render_scan_report(summary, args.format)
         _emit_output(rendered, args.output)
         threshold = args.fail_on or cfg.fail_on or "serious"
-        return 1 if _should_fail(summary.counts_by_severity, threshold) else 0
+        min_score = args.min_score if args.min_score is not None else cfg.min_score
+        failed_sev = _should_fail(summary.counts_by_severity, threshold)
+        failed_score = min_score is not None and summary.average_score < min_score
+        return 1 if (failed_sev or failed_score) else 0
 
     if args.command == "fix":
         try:

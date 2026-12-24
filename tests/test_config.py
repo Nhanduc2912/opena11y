@@ -42,6 +42,7 @@ class ConfigAndIgnoreTests(unittest.TestCase):
                 "rules": {"html-lang": "off"},
                 "failOn": "critical",
                 "defaultLang": "fr",
+                "minScore": 90,
             }),
             encoding="utf-8",
         )
@@ -50,6 +51,7 @@ class ConfigAndIgnoreTests(unittest.TestCase):
         self.assertIn("html-lang", cfg.disabled_rules)
         self.assertEqual(cfg.fail_on, "critical")
         self.assertEqual(cfg.default_lang, "fr")
+        self.assertEqual(cfg.min_score, 90)
 
         summary = scan_path(self.root, config=cfg)
         scanned_names = sorted(Path(r.file_path).name for r in summary.files)

@@ -122,6 +122,51 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code_bad, 2)
         self.assertIn("Unknown rule ID", out_bad)
 
+    def test_min_score_and_init_command(self) -> None:
+        code_fail, _ = self._run(
+            "scan",
+            str(EXAMPLES_DIR),
+            "--fail-on",
+            "none",
+            "--min-score",
+            "80",
+        )
+        self.assertEqual(code_fail, 1)
+
+        code_pass, _ = self._run(
+            "scan",
+            str(EXAMPLES_DIR),
+            "--fail-on",
+            "none",
+            "--min-score",
+            "50",
+        )
+        self.assertEqual(code_pass, 0)
+
+        code_invalid, out_invalid = self._run("scan", str(EXAMPLES_DIR), "--min-score", "101")
+        self.assertEqual(code_invalid, 2)
+        self.assertIn("--min-score", out_invalid)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            code_init, out_init = self._run("init", tmp, "--lang", "vi", "--templates", "--fail-on", "moderate")
+            self.assertEqual(code_init, 0)
+            self.assertIn("[Created]", out_init)
+            cfg = json.loads((Path(tmp) / ".opena11y.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["defaultLang"], "vi")
+            self.assertEqual(cfg["failOn"], "moderate")
+            self.assertTrue(cfg["includeTemplates"])
+            self.assertTrue((Path(tmp) / ".opena11yignore").is_file())
+
+            code_skip, out_skip = self._run("init", tmp)
+            self.assertEqual(code_skip, 0)
+            self.assertIn("[Skipped]", out_skip)
+
+            code_force, out_force = self._run("init", tmp, "--force", "--lang", "en")
+            self.assertEqual(code_force, 0)
+            self.assertIn("[Created]", out_force)
+            cfg2 = json.loads((Path(tmp) / ".opena11y.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg2["defaultLang"], "en")
+
 
 if __name__ == "__main__":
     unittest.main()

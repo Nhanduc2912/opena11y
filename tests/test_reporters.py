@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import tempfile
 import unittest
@@ -12,7 +14,7 @@ from opena11y.cli import main
 from opena11y.fixer import preview_fixes
 from opena11y.models import AuditSummary, FileReport, Issue, Severity
 from opena11y.parser import parse_html
-from opena11y.reporters import format_fix_diff_html, format_fix_json, format_github, format_html, format_junit, format_markdown, format_sarif
+from opena11y.reporters import format_csv, format_fix_diff_html, format_fix_json, format_github, format_html, format_junit, format_markdown, format_sarif
 from opena11y.rules import RULES_REGISTRY, run_rules
 
 
@@ -230,6 +232,23 @@ class ReporterTests(unittest.TestCase):
         md = format_markdown(summary)
         self.assertIn("**By severity:** critical=0, serious=1, moderate=0, minor=0", md)
         self.assertIn("Bad pipe \\| inside message", md)
+
+    def test_csv_format_and_cli_output(self) -> None:
+        csv_text = format_csv(self._sample_summary())
+        rows = list(csv.DictReader(io.StringIO(csv_text)))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["file_path"], "examples/bad_page.html")
+        self.assertEqual(rows[0]["rule_id"], "img-alt")
+        self.assertEqual(rows[0]["severity"], "critical")
+        self.assertEqual(rows[0]["score"], "80")
+
+        examples = Path(__file__).resolve().parent.parent / "examples"
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_out = Path(tmp) / "audit.csv"
+            code = main(["scan", str(examples), "--format", "csv", "--fail-on", "none", "-o", str(csv_out)])
+            self.assertEqual(code, 0)
+            parsed_rows = list(csv.DictReader(io.StringIO(csv_out.read_text(encoding="utf-8"))))
+            self.assertEqual(len(parsed_rows), 10)
 
 
 if __name__ == "__main__":
