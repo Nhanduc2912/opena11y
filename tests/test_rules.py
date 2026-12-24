@@ -618,7 +618,7 @@ class RuleEngineTests(unittest.TestCase):
         from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
 
         self.assertEqual(set(RULES_REGISTRY.keys()), set(ALL_RULE_CHECKS.keys()))
-        self.assertEqual(len(RULES_REGISTRY), 46)
+        self.assertGreaterEqual(len(RULES_REGISTRY), 46)
 
         bad_html = """<!DOCTYPE html>
         <html lang="en">
@@ -726,6 +726,70 @@ class RuleEngineTests(unittest.TestCase):
                 ("color-contrast", 28),
             ],
         )
+
+    def test_phase10_wcag_rules(self) -> None:
+        from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
+
+        self.assertEqual(set(RULES_REGISTRY.keys()), set(ALL_RULE_CHECKS.keys()))
+        self.assertEqual(len(RULES_REGISTRY), 53)
+
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 10 Rules</title></head>
+        <body>
+          <main>
+            <div role="button" tabindex="0"></div>
+            <span role="textbox">Typed text is not a label</span>
+            <p aria-label="Ignored on paragraph">Paragraph text</p>
+            <div role="presentation" aria-label="Presentational label">Icon</div>
+            <div role="tab">Orphan tab</div>
+            <div role="tablist"><button type="button">Missing role=tab</button></div>
+            <fieldset>
+              <label for="opt1">Option 1</label>
+              <input id="opt1" type="checkbox">
+            </fieldset>
+            <details>
+              <summary></summary>
+              <p>Hidden details</p>
+            </details>
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("aria-command-name"), 1)
+        self.assertEqual(found.count("aria-input-field-name"), 1)
+        self.assertEqual(found.count("aria-prohibited-attr"), 2)
+        self.assertEqual(found.count("aria-required-parent"), 1)
+        self.assertEqual(found.count("aria-required-children"), 1)
+        self.assertEqual(found.count("fieldset-legend"), 1)
+        self.assertEqual(found.count("summary-name"), 1)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 10 Pass</title></head>
+        <body>
+          <main>
+            <div role="button" tabindex="0" aria-label="Refresh feed"></div>
+            <div role="textbox" contenteditable="true" aria-label="Bio">Hello</div>
+            <div role="switch" aria-checked="true">Notifications</div>
+            <div role="tablist">
+              <button type="button" role="tab" aria-selected="true">Overview</button>
+            </div>
+            <div role="menu" aria-owns="owned-item"></div>
+            <div id="owned-item" role="menuitem">Settings</div>
+            <fieldset>
+              <legend>Notification preferences</legend>
+              <label for="opt2">Email</label>
+              <input id="opt2" type="checkbox">
+            </fieldset>
+            <details>
+              <summary>Show release notes</summary>
+              <p>Notes</p>
+            </details>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
 
 
 if __name__ == "__main__":

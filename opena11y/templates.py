@@ -12,6 +12,7 @@ COMPONENT_ONLY_SKIP_RULES = frozenset({
     "page-title",
     "landmark-main",
     "skip-link",
+    "aria-required-parent",
 })
 
 _JSX_ATTR_MAP = {

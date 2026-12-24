@@ -512,6 +512,62 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="Unnamed <meter>, <progress>, role=\"meter\", or role=\"progressbar\" widgets fail to convey what is being measured.",
         suggestion="Add aria-label, aria-labelledby, title, or an associated <label> for <meter>/<progress>.",
     ),
+    "aria-command-name": RuleInfo(
+        rule_id="aria-command-name",
+        title="ARIA command widgets must have an accessible name",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Elements with role=\"button\", \"link\", or \"menuitem\" without discernible text cannot be announced meaningfully.",
+        suggestion="Add visible text, aria-label, aria-labelledby, or title on the ARIA command element.",
+    ),
+    "aria-input-field-name": RuleInfo(
+        rule_id="aria-input-field-name",
+        title="ARIA input and toggle widgets must have an accessible name",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Custom ARIA inputs, sliders, comboboxes, switches, and checkboxes need an accessible name.",
+        suggestion="Add aria-label, aria-labelledby, or title (or visible label text for toggle roles).",
+    ),
+    "aria-prohibited-attr": RuleInfo(
+        rule_id="aria-prohibited-attr",
+        title="Avoid aria-label/aria-labelledby on roles that prohibit naming",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Screen readers ignore or mishandle aria-label/aria-labelledby on presentational, generic, or text-formatting roles.",
+        suggestion="Remove aria-label/aria-labelledby or assign an appropriate landmark/widget role.",
+    ),
+    "aria-required-parent": RuleInfo(
+        rule_id="aria-required-parent",
+        title="ARIA child roles must be nested inside their required parent role",
+        wcag="1.3.1 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Owned roles like tab, menuitem, option, treeitem, and listitem require a specific parent container role.",
+        suggestion="Nest the element inside its required parent role (e.g. role=\"tab\" inside role=\"tablist\").",
+    ),
+    "aria-required-children": RuleInfo(
+        rule_id="aria-required-children",
+        title="ARIA composite containers must contain their required child roles",
+        wcag="1.3.1 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Containers like tablist, menu, listbox, tree, and radiogroup must own elements with matching child roles.",
+        suggestion="Add child elements with the expected ARIA role (or connect them via aria-owns).",
+    ),
+    "fieldset-legend": RuleInfo(
+        rule_id="fieldset-legend",
+        title="<fieldset> groups must have an accessible <legend> or label",
+        wcag="1.3.1 / 3.3.2 (Level A)",
+        severity=Severity.MODERATE,
+        description="Grouped form controls inside <fieldset> need a non-empty <legend> so users understand the group context.",
+        suggestion="Add a descriptive <legend>...</legend> as the first child of <fieldset> (or aria-label).",
+    ),
+    "summary-name": RuleInfo(
+        rule_id="summary-name",
+        title="<summary> disclosures must have an accessible name",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Empty <summary> elements inside <details> fail to announce what the disclosure toggles.",
+        suggestion="Add visible text, aria-label, or aria-labelledby to <summary>.",
+    ),
 }
 
 
@@ -2849,6 +2905,285 @@ def check_meter_progressbar_name(root: HtmlNode, file_path: str, lines: list[str
     return issues
 
 
+_ARIA_COMMAND_ROLES = frozenset({"button", "link", "menuitem"})
+_ARIA_TOGGLE_INPUT_ROLES = frozenset({
+    "checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio",
+})
+_ARIA_VALUE_INPUT_ROLES = frozenset({
+    "textbox", "searchbox", "combobox", "listbox", "slider", "spinbutton",
+})
+_PROHIBITED_NAMING_ROLES = frozenset({
+    "presentation", "none", "generic", "caption", "code", "deletion",
+    "emphasis", "insertion", "mark", "paragraph", "strong", "subscript",
+    "superscript", "suggestion", "term", "time",
+})
+_IMPLICIT_GENERIC_NAMING_PROHIBITED_TAGS = frozenset({
+    "div", "span", "p", "strong", "em", "b", "i", "u", "s", "code",
+    "pre", "blockquote", "sub", "sup", "del", "ins", "mark", "small",
+    "kbd", "samp", "var", "abbr", "cite", "q", "time",
+})
+_REQUIRED_PARENT_RULES: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "tab": (frozenset({"tablist"}), frozenset()),
+    "listitem": (frozenset({"list"}), frozenset({"ul", "ol", "menu"})),
+    "option": (frozenset({"listbox"}), frozenset({"select", "datalist", "optgroup"})),
+    "menuitem": (frozenset({"menu", "menubar"}), frozenset()),
+    "menuitemcheckbox": (frozenset({"menu", "menubar"}), frozenset()),
+    "menuitemradio": (frozenset({"menu", "menubar"}), frozenset()),
+    "treeitem": (frozenset({"tree", "group"}), frozenset()),
+    "row": (frozenset({"table", "grid", "treegrid", "rowgroup"}), frozenset({"table"})),
+    "gridcell": (frozenset({"row"}), frozenset({"tr"})),
+    "columnheader": (frozenset({"row"}), frozenset({"tr"})),
+    "rowheader": (frozenset({"row"}), frozenset({"tr"})),
+}
+_REQUIRED_CHILDREN_RULES: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "tablist": (frozenset({"tab"}), frozenset()),
+    "list": (frozenset({"listitem"}), frozenset({"li"})),
+    "listbox": (frozenset({"option"}), frozenset({"option"})),
+    "menu": (frozenset({"menuitem", "menuitemcheckbox", "menuitemradio"}), frozenset()),
+    "menubar": (frozenset({"menuitem", "menuitemcheckbox", "menuitemradio"}), frozenset()),
+    "tree": (frozenset({"treeitem"}), frozenset()),
+    "radiogroup": (frozenset({"radio"}), frozenset({"input[type=radio]"})),
+}
+
+
+def _primary_role(node: HtmlNode) -> str:
+    raw = (node.attr("role") or "").strip().lower()
+    return raw.split()[0] if raw else ""
+
+
+def check_aria_command_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if _is_hidden_subtree(node):
+            continue
+        role = _primary_role(node)
+        if role not in _ARIA_COMMAND_ROLES:
+            continue
+        if node.tag in {"button", "input"} or (node.tag in {"a", "area"} and node.has_attr("href")):
+            continue
+        if not _has_accessible_name(node):
+            issues.append(_make_issue(
+                "aria-command-name",
+                f'<{node.tag} role="{role}"> command element has no accessible name.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_aria_input_field_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if _is_hidden_subtree(node) or node.tag in {"input", "select", "textarea"}:
+            continue
+        role = _primary_role(node)
+        if role in _ARIA_TOGGLE_INPUT_ROLES:
+            has_name = _has_accessible_name(node)
+        elif role in _ARIA_VALUE_INPUT_ROLES:
+            has_name = bool(
+                (node.attr("aria-label") or "").strip()
+                or (node.attr("aria-labelledby") or "").strip()
+                or (node.attr("title") or "").strip()
+            )
+        else:
+            continue
+        if not has_name:
+            issues.append(_make_issue(
+                "aria-input-field-name",
+                f'<{node.tag} role="{role}"> widget is missing an accessible name.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_aria_prohibited_attr(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        label_val = (node.attr("aria-label") or "").strip()
+        labelledby_val = (node.attr("aria-labelledby") or "").strip()
+        has_label = bool(label_val and label_val.lower() != "dynamic")
+        has_labelledby = bool(labelledby_val and labelledby_val.lower() != "dynamic")
+        if not has_label and not has_labelledby:
+            continue
+        role = _primary_role(node)
+        prohibited = False
+        reason = ""
+        if role:
+            if role in _PROHIBITED_NAMING_ROLES:
+                prohibited = True
+                reason = f'role="{role}"'
+        elif node.tag in _IMPLICIT_GENERIC_NAMING_PROHIBITED_TAGS and not node.has_attr("tabindex"):
+            prohibited = True
+            reason = f"<{node.tag}> without a landmark or widget role"
+        if prohibited:
+            bad_attr = "aria-label" if has_label else "aria-labelledby"
+            issues.append(_make_issue(
+                "aria-prohibited-attr",
+                f"{bad_attr} is prohibited on {reason}.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_aria_required_parent(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    all_nodes = root.walk()
+    owned_by: dict[str, list[HtmlNode]] = {}
+    for owner in all_nodes:
+        raw_owns = (owner.attr("aria-owns") or "").strip()
+        if not raw_owns:
+            continue
+        for ref_id in raw_owns.split():
+            owned_by.setdefault(ref_id, []).append(owner)
+
+    issues: list[Issue] = []
+    for node in all_nodes:
+        if _is_hidden_subtree(node):
+            continue
+        role = _primary_role(node)
+        if role not in _REQUIRED_PARENT_RULES:
+            continue
+        # Native <option> inside <select>/<datalist> already has implicit context unless overridden externally
+        if role == "option" and node.tag == "option" and _has_ancestor_tag(node, "select"):
+            continue
+        req_roles, req_tags = _REQUIRED_PARENT_RULES[role]
+
+        # Check DOM ancestors first
+        found_parent = False
+        curr = node.parent
+        while curr is not None and not curr.tag.startswith("#"):
+            curr_role = _primary_role(curr)
+            if curr_role in req_roles or (not curr_role and curr.tag in req_tags):
+                found_parent = True
+                break
+            curr = curr.parent
+
+        # Also honor aria-owns relationships
+        if not found_parent:
+            node_id = (node.attr("id") or "").strip()
+            for owner in owned_by.get(node_id, ()):
+                owner_role = _primary_role(owner)
+                if owner_role in req_roles or (not owner_role and owner.tag in req_tags):
+                    found_parent = True
+                    break
+
+        if not found_parent:
+            expected = "/".join(sorted(req_roles))
+            issues.append(_make_issue(
+                "aria-required-parent",
+                f'<{node.tag} role="{role}"> must be contained within a required parent role ({expected}).',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_aria_required_children(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if _is_hidden_subtree(node):
+            continue
+        role = _primary_role(node)
+        if role not in _REQUIRED_CHILDREN_RULES:
+            continue
+        if (node.attr("aria-owns") or "").strip():
+            continue
+        if "dynamic" in node.full_text().lower():
+            continue
+        req_roles, req_tags = _REQUIRED_CHILDREN_RULES[role]
+        has_valid_child = False
+        for desc in node.walk():
+            if desc is node or _is_hidden_subtree(desc):
+                continue
+            desc_role = _primary_role(desc)
+            if desc_role in req_roles:
+                has_valid_child = True
+                break
+            if not desc_role:
+                if desc.tag in req_tags:
+                    has_valid_child = True
+                    break
+                if "input[type=radio]" in req_tags and desc.tag == "input" and (desc.attr("type") or "").strip().lower() == "radio":
+                    has_valid_child = True
+                    break
+        if not has_valid_child:
+            expected = ", ".join(sorted(req_roles))
+            issues.append(_make_issue(
+                "aria-required-children",
+                f'<{node.tag} role="{role}"> is missing required child role(s) ({expected}).',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_fieldset_legend(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "fieldset" or _is_hidden_subtree(node):
+            continue
+        role = _primary_role(node)
+        if role in {"presentation", "none"}:
+            continue
+        if (node.attr("aria-label") or "").strip() or (node.attr("aria-labelledby") or "").strip():
+            continue
+        # Look for direct/nested <legend> belonging to this <fieldset> (stop at inner <fieldset>)
+        legends: list[HtmlNode] = []
+        stack = list(node.children)
+        while stack:
+            curr = stack.pop(0)
+            if curr.tag == "fieldset":
+                continue
+            if curr.tag == "legend":
+                legends.append(curr)
+                continue
+            stack[0:0] = curr.children
+        has_named_legend = any(
+            not _is_hidden_subtree(leg) and _has_accessible_name(leg)
+            for leg in legends
+        )
+        if not has_named_legend:
+            issues.append(_make_issue(
+                "fieldset-legend",
+                "<fieldset> is missing a non-empty <legend> (or aria-label / aria-labelledby).",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_summary_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "summary" or _is_hidden_subtree(node):
+            continue
+        if not _has_accessible_name(node):
+            issues.append(_make_issue(
+                "summary-name",
+                "<summary> disclosure toggle has no discernible text or aria-label.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
     "html-lang-valid": check_html_lang_valid,
@@ -2891,6 +3226,13 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "aria-valid-role": check_aria_valid_role,
     "aria-reference-exists": check_aria_reference_exists,
     "aria-hidden-focus": check_aria_hidden_focus,
+    "aria-command-name": check_aria_command_name,
+    "aria-input-field-name": check_aria_input_field_name,
+    "aria-prohibited-attr": check_aria_prohibited_attr,
+    "aria-required-parent": check_aria_required_parent,
+    "aria-required-children": check_aria_required_children,
+    "fieldset-legend": check_fieldset_legend,
+    "summary-name": check_summary_name,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,
