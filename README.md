@@ -5,32 +5,36 @@
 Many community websites, open-source docs, and educational portals miss basic accessibility requirements (missing `alt` text, unlabeled form inputs, skipped headings, disabled zoom, low contrast, missing ARIA attributes, or missing `lang` attributes). OpenA11y runs in milliseconds with Python's standard library—no headless browser required—to catch issues early, explain *why* they matter, and help fix them.
 
 ## Features
-- **46 WCAG 2.1/2.2 Rules**:
+- **53 WCAG 2.1/2.2 Rules**:
   - Document & Navigation: `html-lang`, `html-lang-valid`, `page-title`, `landmark-main`, `landmark-nesting`, `landmark-unique`, `list-structure`, `definition-list`, `heading-order`, `heading-empty`, `skip-link`, `meta-viewport-zoom`, `meta-refresh`, `no-marquee-blink`, `duplicate-id`, `accesskey-duplicate`, `tabindex-positive`.
-  - Media, Forms & Interaction: `img-alt`, `input-image-alt`, `area-alt`, `server-image-map`, `object-alt`, `svg-img-alt`, `role-img-alt`, `form-label`, `autocomplete-valid`, `meter-progressbar-name`, `link-name`, `button-name`, `label-content-name-mismatch`, `nested-interactive`, `clickable-non-interactive`, `dialog-name`, `iframe-title`, `media-captions`, `media-autoplay`, `table-headers`, `td-headers-attr`.
-  - ARIA, Contrast & WCAG 2.2 CSS: `aria-valid-attr`, `aria-required-attr`, `aria-valid-role`, `aria-reference-exists`, `aria-hidden-focus`, `color-contrast`, `target-size`, `focus-appearance` (supports hex, `rgb()`/`rgba()`, `hsl()`/`hsla()`, `hwb()`, `oklab()`, `oklch()`, `color-mix()` in `srgb`/`srgb-linear`/`oklab`, `currentcolor`, element `opacity`, all 148 CSS named colors, alpha compositing, `background` shorthand, `calc()` lengths with `rem`/`em` inheritance, CSS custom properties `var(--token)` with fallbacks, `!important` cascade precedence, attribute operators, `:not()`/`:is()`/`:where()` pseudo-classes, descendant/child/multi-class selectors, `@media (prefers-color-scheme: dark)` / `@keyframes` scoping, inline styles, `<style>` rules, and local `<link rel="stylesheet">` / `@import` files).
+  - Media, Forms & Interaction: `img-alt`, `input-image-alt`, `area-alt`, `server-image-map`, `object-alt`, `svg-img-alt`, `role-img-alt`, `form-label`, `fieldset-legend`, `autocomplete-valid`, `meter-progressbar-name`, `link-name`, `button-name`, `summary-name`, `label-content-name-mismatch`, `nested-interactive`, `clickable-non-interactive`, `dialog-name`, `iframe-title`, `media-captions`, `media-autoplay`, `table-headers`, `td-headers-attr`.
+  - ARIA, Contrast & WCAG 2.2 CSS: `aria-valid-attr`, `aria-required-attr`, `aria-valid-role`, `aria-reference-exists`, `aria-hidden-focus`, `aria-command-name`, `aria-input-field-name`, `aria-prohibited-attr`, `aria-required-parent`, `aria-required-children`, `color-contrast`, `target-size`, `focus-appearance` (supports hex, `rgb()`/`rgba()`, `hsl()`/`hsla()`, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color(srgb|srgb-linear|display-p3|a98-rgb|xyz)`, `light-dark()`, `color-mix()` in `srgb`/`srgb-linear`/`oklab`, `currentcolor`, element `opacity`, all 148 CSS named colors, alpha compositing, `background` shorthand, `calc()` lengths with `rem`/`em` inheritance, CSS custom properties `var(--token)` with fallbacks, `!important` cascade precedence, attribute operators, `:not()`/`:is()`/`:where()` & child pseudo-classes `:first-child`/`:last-child`/`:only-child`/`:nth-child()`, descendant/child/sibling (`+`, `~`)/multi-class selectors, `@media (prefers-color-scheme: dark)` / `@keyframes` scoping, inline styles, `<style>` rules, and local `<link rel="stylesheet">` / `@import` files).
 - **Watch Mode**: Re-scan HTML, templates, and CSS files automatically during local development with `--watch`.
-- **Actionable Reports**: Output in `text`, `json`, `md` (Markdown), `sarif` (SARIF v2.1.0 for GitHub Code Scanning), `github` (GitHub Actions workflow annotations), `junit` (JUnit XML for GitLab/Jenkins/CircleCI), or self-contained `html` (with severity, rule, search, and reset filters) with `--output`.
-- **Framework Template Support**: Scan `.jsx`, `.tsx`, and `.vue` components directly or across directories via `--templates` (including `onClick`/`@click` event normalization, static template literals, and Vue `:style` object bindings).
-- **Project Configuration**: Customize rules, thresholds, and exclusions using `.opena11y.json` and `.opena11yignore`.
-- **Safe Auto-Fix & Diff Previews**: Preview (`--dry-run`, `--diff`, `--format json`, `--format html -o diff.html`), review step-by-step (`--interactive`), or apply (`--apply`) non-destructive fixes (`html-lang`, `html-lang-valid` underscore normalization, `img-alt`, `meta-viewport-zoom`, `table-headers` `scope="column"`) while honoring `.opena11y.json` and `.opena11yignore`.
-- **CI-Ready**: Pre-commit hook (`.pre-commit-hooks.yaml`), GitHub Actions workflow template (`examples/ci/opena11y-workflow.yml`), and configurable `--fail-on` severity gates.
+- **Actionable Reports**: Output in `text`, `json`, `md` (Markdown), `csv` (RFC 4180 CSV), `sarif` (SARIF v2.1.0 for GitHub Code Scanning), `github` (GitHub Actions workflow annotations), `junit` (JUnit XML for GitLab/Jenkins/CircleCI), or self-contained `html` (with severity, rule, search, and reset filters) with `--output`.
+- **Framework Template Support**: Scan `.jsx`, `.tsx`, `.vue`, and `.svelte` components directly or across directories via `--templates` (including `onClick`/`@click`/`on:click` event normalization, Svelte shorthand/directives & `<style>` preservation, static template literals, and Vue `:style` object bindings).
+- **Project Configuration**: Scaffold starter `.opena11y.json` and `.opena11yignore` with `opena11y init`, and customize rules, `--min-score`, thresholds, and exclusions.
+- **Safe Auto-Fix & Diff Previews**: Preview (`--dry-run`, `--diff`, `--format json`, `--format html -o diff.html`), review step-by-step (`--interactive`), or apply (`--apply`) non-destructive fixes (`html-lang` with `xml:lang` inference, `html-lang-valid` underscore normalization, `img-alt`, `meta-viewport-zoom`, `table-headers` `scope="column"`/`"columns"`/`"rows"`, and `media-autoplay` `<video autoplay>` muting) while honoring `.opena11y.json` and `.opena11yignore`.
+- **CI-Ready**: Pre-commit hook (`.pre-commit-hooks.yaml`), GitHub Actions workflow template (`examples/ci/opena11y-workflow.yml`), and configurable `--fail-on` / `--min-score` gates.
 
 ## Quick Start
 ```bash
 # Scan a directory or HTML file
 python -m opena11y scan examples/
 
+# Initialize .opena11y.json and .opena11yignore in a project
+python -m opena11y init --templates
+
 # Watch a project directory for HTML, template, and CSS changes
 python -m opena11y scan src/ --templates --watch
 
-# Include JSX, TSX, and Vue templates and write a visual HTML report
+# Include JSX, TSX, Vue, and Svelte templates and write a visual HTML report
 python -m opena11y scan src/ --templates --format html --output a11y-report.html
 
-# Generate SARIF v2.1.0, GitHub Actions annotations, or JUnit XML for CI
+# Generate SARIF v2.1.0, GitHub Actions annotations, JUnit XML, or CSV for CI/spreadsheets
 python -m opena11y scan . --format sarif --output opena11y.sarif
 python -m opena11y scan . --format github
 python -m opena11y scan . --format junit --output opena11y-junit.xml
+python -m opena11y scan . --format csv --output opena11y.csv --min-score 80
 
 # Focus on specific rule(s) or filter the rule catalog
 python -m opena11y scan examples/ --rule color-contrast --rule target-size
@@ -56,6 +60,7 @@ python -m opena11y rules
   },
   "ignore": ["dist/**", "vendor/**"],
   "failOn": "serious",
+  "minScore": 80,
   "defaultLang": "en",
   "includeTemplates": true
 }

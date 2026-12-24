@@ -55,3 +55,9 @@
 - [x] New WCAG 2.1/2.2 rules: `definition-list`, `area-alt`, `server-image-map`, `td-headers-attr`, `role-img-alt`, `accesskey-duplicate`, and `meter-progressbar-name`
 - [x] JSX boolean attribute whitespace preservation, template-literal `>` handling, Vue `:style` bindings, and hardened auto-fixer boundaries (`scope="column"` -> `scope="col"`, semicolon viewport directives)
 - [x] Machine-readable `opena11y fix --format json` output, Markdown severity summaries & pipe escaping, and interactive HTML report filter reset
+
+## Phase 10: CSS Color 4/5 Expansion, WAI-ARIA Context/Widget Rules, Svelte Support & Project Init (Complete)
+- [x] CSS Color 4 `lab()`, `lch()`, `color(srgb|srgb-linear|display-p3|a98-rgb|xyz)`, CSS Color 5 `light-dark()`, sibling combinators (`+`, `~`), child pseudo-classes (`:first-child`, `:last-child`, `:only-child`, `:nth-child()`), and selector-aware `focus-appearance` checks
+- [x] New WCAG 2.1/2.2 & WAI-ARIA 1.2 rules: `aria-command-name`, `aria-input-field-name`, `aria-prohibited-attr`, `aria-required-parent`, `aria-required-children`, `fieldset-legend`, and `summary-name`
+- [x] Svelte (`.svelte`) component template extraction (preserving `<style>` blocks, stripping `<script>`, normalizing directives/shorthand) and safe fixer upgrades (`xml:lang` inference, solo viewport fallback, plural `th` scope, `<video autoplay>` muting)
+- [x] RFC 4180 CSV reporter (`--format csv`), `--min-score` / `minScore` CI gate, and `opena11y init` project scaffolding command
