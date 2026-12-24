@@ -213,6 +213,35 @@ class ContrastTests(unittest.TestCase):
         self.assertNotIn("from", rules)
         self.assertEqual(rules[".card"]["color"], "#aaaaaa")
 
+    def test_css4_lab_lch_color_function_and_light_dark(self) -> None:
+        self.assertEqual(parse_color("lab(0 0 0)"), BLACK)
+        self.assertEqual(parse_color("lab(100% 0 0)"), WHITE)
+        red_lch = parse_color("lch(54.29% 106.84 40.85)")
+        assert red_lch is not None
+        self.assertGreaterEqual(red_lch.r, 250)
+        self.assertLessEqual(red_lch.g, 10)
+        self.assertLessEqual(red_lch.b, 10)
+
+        self.assertEqual(parse_color("color(srgb 1 0 0.5)"), RGBA(255, 0, 128, 1.0))
+        self.assertEqual(parse_color("color(srgb 100% 0% 0% / 50%)"), RGBA(255, 0, 0, 0.5))
+        p3_green = parse_color("color(display-p3 0 1 0)")
+        assert p3_green is not None
+        self.assertLessEqual(p3_green.r, 5)
+        self.assertGreaterEqual(p3_green.g, 250)
+        self.assertLessEqual(p3_green.b, 5)
+        self.assertEqual(parse_color("color(xyz-d65 0 0 0)"), BLACK)
+        self.assertIsNone(parse_color("color(unknown-space 1 0 0)"))
+
+        self.assertEqual(
+            parse_color("light-dark(rgb(15, 23, 42), #f8fafc)"),
+            RGBA(15, 23, 42, 1.0),
+        )
+        self.assertEqual(
+            parse_color("light-dark(currentcolor, #ffffff)", current_color=BLACK),
+            BLACK,
+        )
+        self.assertIsNone(parse_color("light-dark(#000000)"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -684,6 +684,49 @@ class RuleEngineTests(unittest.TestCase):
         </html>"""
         self.assertEqual(self._rule_ids(good_html), [])
 
+    def test_css_sibling_combinators_child_pseudos_and_descendant_focus(self) -> None:
+        html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Combinators &amp; CSS4</title>
+          <style>
+            .nav a { outline: none; }
+            .nav a:focus-visible { outline: 2px solid #1d4ed8; }
+            h2 + p { color: #bbbbbb; background-color: #ffffff; }
+            .item:first-child { color: light-dark(#999999, #f8fafc); background-color: #ffffff; }
+            .item:nth-child(2n) { color: color(srgb 0.05 0.05 0.05); background-color: #ffffff; }
+            .lead ~ span.note { color: lab(75% 0 0); background-color: #ffffff; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <nav class="nav" aria-label="Main">
+              <a href="#main-content">Skip</a>
+            </nav>
+            <div id="main-content">
+              <h2>Section</h2>
+              <p>Adjacent sibling low contrast</p>
+              <ul>
+                <li class="item">First child low contrast</li>
+                <li class="item">Second child passes</li>
+              </ul>
+              <p class="lead">Lead</p>
+              <div>Spacer</div>
+              <span class="note">General sibling low contrast</span>
+            </div>
+          </main>
+        </body>
+        </html>"""
+        issues = run_rules(parse_html(html), "test.html", html)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in issues],
+            [
+                ("color-contrast", 21),
+                ("color-contrast", 23),
+                ("color-contrast", 28),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

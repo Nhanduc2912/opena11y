@@ -161,7 +161,7 @@ CSS_NAMED_COLORS: dict[str, tuple[int, int, int, float]] = {
 }
 
 _HEX_RE = re.compile(r"^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
-_FUNC_RE = re.compile(r"^(rgba?|hsla?|hwb|oklab|oklch)\(\s*([^)]+)\s*\)$", re.IGNORECASE)
+_FUNC_RE = re.compile(r"^(rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*([^)]+)\s*\)$", re.IGNORECASE)
 _STYLE_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LENGTH_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*(px|pt|rem|em)?$", re.IGNORECASE)
 _IMPORTANT_RE = re.compile(r"\s*!important\s*$", re.IGNORECASE)
@@ -308,6 +308,54 @@ def _srgb_gamma_encode_float(linear: float) -> float:
 
 def _srgb_gamma_encode(linear: float) -> int:
     return _clamp_byte(_srgb_gamma_encode_float(linear) * 255.0)
+
+
+def _srgb_linearize_float(val: float) -> float:
+    sign = -1.0 if val < 0.0 else 1.0
+    av = abs(val)
+    if av <= 0.04045:
+        return val / 12.92
+    return sign * (((av + 0.055) / 1.055) ** 2.4)
+
+
+def _xyz_d50_to_d65(x: float, y: float, z: float) -> tuple[float, float, float]:
+    """Bradford chromatic adaptation from D50 to D65."""
+    return (
+        0.9554734527042182 * x - 0.023098536874261423 * y + 0.0632593086610217 * z,
+        -0.028369706963208136 * x + 1.0099954580058226 * y + 0.021041398966943008 * z,
+        0.012314001688319899 * x - 0.020507696433477912 * y + 1.3303659366080753 * z,
+    )
+
+
+def _xyz_d65_to_rgb(x: float, y: float, z: float) -> tuple[int, int, int]:
+    """Convert CIE XYZ (D65) to clamped 8-bit sRGB."""
+    r_lin = 3.2409699419045213 * x - 1.5373831775700935 * y - 0.4986107602930033 * z
+    g_lin = -0.9692436362808798 * x + 1.8759675015077206 * y + 0.04155505740717561 * z
+    b_lin = 0.05563007969699361 * x - 0.20397695888897657 * y + 1.0569715142428786 * z
+    return (
+        _srgb_gamma_encode(r_lin),
+        _srgb_gamma_encode(g_lin),
+        _srgb_gamma_encode(b_lin),
+    )
+
+
+def _lab_to_rgb(lightness: float, a_axis: float, b_axis: float) -> tuple[int, int, int]:
+    """Convert CSS Color 4 CIE Lab (D50, L in [0,100]) to clamped 8-bit sRGB."""
+    kappa = 24389.0 / 27.0
+    epsilon = 216.0 / 24389.0
+    fy = (lightness + 16.0) / 116.0
+    fx = a_axis / 500.0 + fy
+    fz = fy - b_axis / 200.0
+
+    xr = fx ** 3 if (fx ** 3) > epsilon else (116.0 * fx - 16.0) / kappa
+    yr = ((lightness + 16.0) / 116.0) ** 3 if lightness > (kappa * epsilon) else lightness / kappa
+    zr = fz ** 3 if (fz ** 3) > epsilon else (116.0 * fz - 16.0) / kappa
+
+    x50 = xr * 0.9642956764295677
+    y50 = yr * 1.0
+    z50 = zr * 0.8251046025104602
+    x65, y65, z65 = _xyz_d50_to_d65(x50, y50, z50)
+    return _xyz_d65_to_rgb(x65, y65, z65)
 
 
 def _oklab_to_rgb(lightness: float, a_axis: float, b_axis: float) -> tuple[int, int, int]:
@@ -517,6 +565,77 @@ def _parse_color_mix(text: str, current_color: RGBA | None = None) -> RGBA | Non
     )
 
 
+def _parse_color_function(text: str) -> RGBA | None:
+    """Parse CSS Color 4 color(<space> c1 c2 c3 [/ alpha])."""
+    lower = text.lower()
+    if not lower.startswith("color(") or _find_matching_paren(text, 5) != len(text) - 1:
+        return None
+    inner = text[6:-1].strip()
+    alpha = 1.0
+    if "/" in inner:
+        left, right = inner.rsplit("/", 1)
+        parsed_alpha = _parse_alpha(right)
+        if parsed_alpha is None:
+            return None
+        alpha = parsed_alpha
+        inner = left.strip()
+    tokens = inner.split()
+    if len(tokens) != 4:
+        return None
+    space = tokens[0].lower()
+    c1 = _parse_percent_or_number(tokens[1], pct_scale=1.0)
+    c2 = _parse_percent_or_number(tokens[2], pct_scale=1.0)
+    c3 = _parse_percent_or_number(tokens[3], pct_scale=1.0)
+    if c1 is None or c2 is None or c3 is None:
+        return None
+
+    if space == "srgb":
+        return RGBA(_clamp_byte(c1 * 255.0), _clamp_byte(c2 * 255.0), _clamp_byte(c3 * 255.0), alpha)
+    if space == "srgb-linear":
+        return RGBA(_srgb_gamma_encode(c1), _srgb_gamma_encode(c2), _srgb_gamma_encode(c3), alpha)
+    if space == "display-p3":
+        r_lin = _srgb_linearize_float(c1)
+        g_lin = _srgb_linearize_float(c2)
+        b_lin = _srgb_linearize_float(c3)
+        x65 = 0.4865709486482162 * r_lin + 0.26566769316909306 * g_lin + 0.1982172852343625 * b_lin
+        y65 = 0.2289745640697488 * r_lin + 0.6917385218365064 * g_lin + 0.079286914093745 * b_lin
+        z65 = 0.04511338185890264 * g_lin + 1.043944368900976 * b_lin
+        r, g, b = _xyz_d65_to_rgb(x65, y65, z65)
+        return RGBA(r, g, b, alpha)
+    if space == "a98-rgb":
+        def _a98_lin(v: float) -> float:
+            return math.copysign(abs(v) ** (563.0 / 256.0), v)
+        r_lin, g_lin, b_lin = _a98_lin(c1), _a98_lin(c2), _a98_lin(c3)
+        x65 = 0.5766690429101305 * r_lin + 0.1855582379065463 * g_lin + 0.1882286462349947 * b_lin
+        y65 = 0.29734497525053605 * r_lin + 0.6273635662554661 * g_lin + 0.07529145849399788 * b_lin
+        z65 = 0.02703136138641234 * r_lin + 0.07068885253582723 * g_lin + 0.9913375368376388 * b_lin
+        r, g, b = _xyz_d65_to_rgb(x65, y65, z65)
+        return RGBA(r, g, b, alpha)
+    if space in {"xyz", "xyz-d65"}:
+        r, g, b = _xyz_d65_to_rgb(c1, c2, c3)
+        return RGBA(r, g, b, alpha)
+    if space == "xyz-d50":
+        x65, y65, z65 = _xyz_d50_to_d65(c1, c2, c3)
+        r, g, b = _xyz_d65_to_rgb(x65, y65, z65)
+        return RGBA(r, g, b, alpha)
+    return None
+
+
+def _parse_light_dark(text: str, current_color: RGBA | None = None) -> RGBA | None:
+    """Parse CSS Color 5 light-dark(light, dark) on OpenA11y's default light color scheme."""
+    lower = text.lower()
+    if not lower.startswith("light-dark(") or _find_matching_paren(text, 10) != len(text) - 1:
+        return None
+    inner = text[11:-1].strip()
+    args = _split_top_level_commas(inner)
+    if len(args) != 2 or not args[0] or not args[1]:
+        return None
+    dark_check = parse_color(args[1], current_color=current_color)
+    if dark_check is None:
+        return None
+    return parse_color(args[0], current_color=current_color)
+
+
 def parse_color(value: str, current_color: RGBA | None = None) -> RGBA | None:
     """Parse a CSS color string into RGBA, or return None if unsupported/invalid."""
     text = value.strip()
@@ -531,6 +650,12 @@ def parse_color(value: str, current_color: RGBA | None = None) -> RGBA | None:
 
     if lower.startswith("color-mix("):
         return _parse_color_mix(text, current_color=current_color)
+
+    if lower.startswith("light-dark("):
+        return _parse_light_dark(text, current_color=current_color)
+
+    if lower.startswith("color("):
+        return _parse_color_function(text)
 
     if lower in CSS_NAMED_COLORS:
         r, g, b, a = CSS_NAMED_COLORS[lower]
@@ -595,6 +720,28 @@ def parse_color(value: str, current_color: RGBA | None = None) -> RGBA | None:
         if h is None or w is None or b_pct is None:
             return None
         r, g, b = _hwb_to_rgb(h, w, b_pct)
+        return RGBA(r, g, b, alpha)
+
+    if fn == "lab":
+        lightness = _parse_percent_or_number(channels[0], pct_scale=100.0)
+        a_axis = _parse_percent_or_number(channels[1], pct_scale=125.0)
+        b_axis = _parse_percent_or_number(channels[2], pct_scale=125.0)
+        if lightness is None or a_axis is None or b_axis is None:
+            return None
+        lightness = max(0.0, min(100.0, lightness))
+        r, g, b = _lab_to_rgb(lightness, a_axis, b_axis)
+        return RGBA(r, g, b, alpha)
+
+    if fn == "lch":
+        lightness = _parse_percent_or_number(channels[0], pct_scale=100.0)
+        chroma = _parse_percent_or_number(channels[1], pct_scale=150.0)
+        hue = _parse_angle_deg(channels[2])
+        if lightness is None or chroma is None or hue is None:
+            return None
+        lightness = max(0.0, min(100.0, lightness))
+        chroma = max(0.0, chroma)
+        hue_rad = math.radians(hue)
+        r, g, b = _lab_to_rgb(lightness, chroma * math.cos(hue_rad), chroma * math.sin(hue_rad))
         return RGBA(r, g, b, alpha)
 
     if fn == "oklab":

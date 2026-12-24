@@ -1207,9 +1207,13 @@ def _collect_stylesheet_rules(root: HtmlNode, file_path: str = "") -> dict[str, 
 _ATTR_SEL_RE = re.compile(
     r"""\[([a-zA-Z0-9_:-]+)(?:\s*(~|\||\^|\$|\*)?=\s*(?:"([^"]*)"|'([^']*)'|([^\]]*?))(?:\s+([iIsS]))?)?\s*\]"""
 )
-_STATIC_PSEUDO_CLASSES = frozenset({"root", "disabled", "enabled", "checked", "empty"})
-_FUNC_PSEUDO_RE = re.compile(r"^:(not|is|where)\(", re.IGNORECASE)
+_STATIC_PSEUDO_CLASSES = frozenset({
+    "root", "disabled", "enabled", "checked", "empty",
+    "first-child", "last-child", "only-child",
+})
+_FUNC_PSEUDO_RE = re.compile(r"^:(not|is|where|nth-child)\(", re.IGNORECASE)
 _SIMPLE_PSEUDO_RE = re.compile(r"^:([a-zA-Z0-9_-]+)")
+_NTH_EXPR_RE = re.compile(r"^(?:([+-]?\d*)n)?\s*([+-]?\s*\d+)?$", re.IGNORECASE)
 
 
 def _split_selector_list_commas(text: str) -> list[str]:
@@ -1320,6 +1324,50 @@ def _matches_attr_selector(node: HtmlNode, attr_m: re.Match[str]) -> bool:
     return False
 
 
+def _element_siblings(node: HtmlNode) -> list[HtmlNode]:
+    if node.parent is None:
+        return []
+    return [c for c in node.parent.children if not c.tag.startswith("#")]
+
+
+def _matches_nth_child(node: HtmlNode, expr: str) -> bool:
+    if node.parent is None or node.parent.tag.startswith("#"):
+        return False
+    siblings = _element_siblings(node)
+    try:
+        pos = siblings.index(node) + 1
+    except ValueError:
+        return False
+    cleaned = expr.strip().lower()
+    if cleaned == "odd":
+        return pos % 2 == 1
+    if cleaned == "even":
+        return pos % 2 == 0
+    if re.fullmatch(r"[+-]?\d+", cleaned):
+        return pos == int(cleaned)
+    m = _NTH_EXPR_RE.match(cleaned)
+    if not m or (not m.group(1) and "n" not in cleaned):
+        return False
+    a_raw = m.group(1)
+    if "n" in cleaned:
+        if a_raw in (None, "", "+"):
+            step = 1
+        elif a_raw == "-":
+            step = -1
+        else:
+            step = int(a_raw)
+    else:
+        step = 0
+    b_raw = (m.group(2) or "").replace(" ", "")
+    offset = int(b_raw) if b_raw else 0
+    if step == 0:
+        return pos == offset
+    diff = pos - offset
+    if diff == 0:
+        return True
+    return diff % step == 0 and (diff // step) >= 0
+
+
 def _matches_simple_pseudo(node: HtmlNode, pseudo: str) -> bool | None:
     p = pseudo.lower()
     if p == "root":
@@ -1332,6 +1380,17 @@ def _matches_simple_pseudo(node: HtmlNode, pseudo: str) -> bool | None:
         return node.tag in {"input", "option"} and (node.has_attr("checked") or node.has_attr("selected"))
     if p == "empty":
         return not node.children and not node.text_parts
+    if p in {"first-child", "last-child", "only-child"}:
+        if node.parent is None or node.parent.tag.startswith("#"):
+            return False
+        siblings = _element_siblings(node)
+        if not siblings:
+            return False
+        if p == "first-child":
+            return siblings[0] is node
+        if p == "last-child":
+            return siblings[-1] is node
+        return len(siblings) == 1 and siblings[0] is node
     return None
 
 
@@ -1386,6 +1445,12 @@ def _matches_compound_selector(node: HtmlNode, compound: str) -> tuple[int, int,
                 if close_paren == -1:
                     return None
                 inner = rest[open_paren + 1 : close_paren].strip()
+                if pseudo_name == "nth-child":
+                    if not _matches_nth_child(node, inner):
+                        return None
+                    class_attr_count += 1
+                    rest = rest[close_paren + 1 :]
+                    continue
                 branches = _split_selector_list_commas(inner)
                 if not branches:
                     return None
@@ -1442,7 +1507,7 @@ def _estimate_selector_specificity(selector: str) -> tuple[int, int, int] | None
         return None
     total = [0, 0, 0]
     for tok in tokens:
-        if tok == ">":
+        if tok in {">", "+", "~"}:
             continue
         rest = tok
         tag_m = re.match(r"^(\*|[a-zA-Z][a-zA-Z0-9-]*)", rest)
@@ -1475,7 +1540,9 @@ def _estimate_selector_specificity(selector: str) -> tuple[int, int, int] | None
                     close_paren = _read_selector_paren(rest, func_m.end() - 1)
                     if close_paren == -1:
                         return None
-                    if func_m.group(1).lower() != "where":
+                    if func_m.group(1).lower() == "nth-child":
+                        total[1] += 1
+                    elif func_m.group(1).lower() != "where":
                         inner = rest[func_m.end() : close_paren]
                         sub_specs = [_estimate_selector_specificity(b) for b in _split_selector_list_commas(inner)]
                         valid = [s for s in sub_specs if s is not None]
@@ -1532,11 +1599,11 @@ def _tokenize_complex_selector(selector: str) -> list[str]:
             elif ch == ")":
                 paren_depth = max(0, paren_depth - 1)
                 buf.append(ch)
-            elif bracket_depth == 0 and paren_depth == 0 and ch == ">":
+            elif bracket_depth == 0 and paren_depth == 0 and ch in (">", "+", "~"):
                 if buf:
                     tokens.append("".join(buf))
                     buf = []
-                tokens.append(">")
+                tokens.append(ch)
             elif bracket_depth == 0 and paren_depth == 0 and ch.isspace():
                 if buf:
                     tokens.append("".join(buf))
@@ -1550,7 +1617,7 @@ def _tokenize_complex_selector(selector: str) -> list[str]:
 
 
 def _match_selector_specificity(node: HtmlNode, selector: str) -> tuple[int, int, int] | None:
-    """Match a simple, compound, child (>), or descendant CSS selector against node."""
+    """Match a simple, compound, child (>), sibling (+/~), or descendant CSS selector against node."""
     tokens = _tokenize_complex_selector(selector)
     if not tokens:
         return None
@@ -1559,10 +1626,10 @@ def _match_selector_specificity(node: HtmlNode, selector: str) -> tuple[int, int
     combinators: list[str] = []
     expect_comb = False
     for tok in tokens:
-        if tok == ">":
+        if tok in {">", "+", "~"}:
             if not expect_comb:
                 return None
-            combinators.append(">")
+            combinators.append(tok)
             expect_comb = False
         else:
             if expect_comb:
@@ -1573,42 +1640,50 @@ def _match_selector_specificity(node: HtmlNode, selector: str) -> tuple[int, int
     if len(compounds) != len(combinators) + 1:
         return None
 
-    spec = _matches_compound_selector(node, compounds[-1])
-    if spec is None:
-        return None
-    total_spec = list(spec)
-    curr: HtmlNode | None = node
-    for idx in range(len(combinators) - 1, -1, -1):
-        comb = combinators[idx]
-        target_sel = compounds[idx]
+    def _match_chain(curr: HtmlNode, idx: int) -> tuple[int, int, int] | None:
+        spec = _matches_compound_selector(curr, compounds[idx])
+        if spec is None:
+            return None
+        if idx == 0:
+            return spec
+        comb = combinators[idx - 1]
         if comb == ">":
-            curr = curr.parent if curr is not None else None
-            if curr is None:
+            parent = curr.parent
+            if parent is None:
                 return None
-            parent_spec = _matches_compound_selector(curr, target_sel)
-            if parent_spec is None:
+            prev_spec = _match_chain(parent, idx - 1)
+            if prev_spec is None:
                 return None
-            total_spec[0] += parent_spec[0]
-            total_spec[1] += parent_spec[1]
-            total_spec[2] += parent_spec[2]
-        else:
-            matched_ancestor = None
-            anc_spec = None
-            anc = curr.parent if curr is not None else None
+            return (spec[0] + prev_spec[0], spec[1] + prev_spec[1], spec[2] + prev_spec[2])
+        if comb == " ":
+            anc = curr.parent
             while anc is not None:
-                anc_spec = _matches_compound_selector(anc, target_sel)
-                if anc_spec is not None:
-                    matched_ancestor = anc
-                    break
+                prev_spec = _match_chain(anc, idx - 1)
+                if prev_spec is not None:
+                    return (spec[0] + prev_spec[0], spec[1] + prev_spec[1], spec[2] + prev_spec[2])
                 anc = anc.parent
-            if matched_ancestor is None or anc_spec is None:
+            return None
+        siblings = _element_siblings(curr)
+        try:
+            pos = siblings.index(curr)
+        except ValueError:
+            return None
+        if comb == "+":
+            if pos == 0:
                 return None
-            curr = matched_ancestor
-            total_spec[0] += anc_spec[0]
-            total_spec[1] += anc_spec[1]
-            total_spec[2] += anc_spec[2]
+            prev_spec = _match_chain(siblings[pos - 1], idx - 1)
+            if prev_spec is None:
+                return None
+            return (spec[0] + prev_spec[0], spec[1] + prev_spec[1], spec[2] + prev_spec[2])
+        if comb == "~":
+            for sib_idx in range(pos - 1, -1, -1):
+                prev_spec = _match_chain(siblings[sib_idx], idx - 1)
+                if prev_spec is not None:
+                    return (spec[0] + prev_spec[0], spec[1] + prev_spec[1], spec[2] + prev_spec[2])
+            return None
+        return None
 
-    return (total_spec[0], total_spec[1], total_spec[2])
+    return _match_chain(node, len(compounds) - 1)
 
 
 def _node_css_declarations(node: HtmlNode, sheet_rules: dict[str, dict[str, str]]) -> dict[str, str]:
@@ -2033,7 +2108,11 @@ def check_focus_appearance(root: HtmlNode, file_path: str, lines: list[str]) -> 
                         lines,
                     ))
 
-    focus_prefixes = tuple(sel.split(":", 1)[0].strip() for sel in merged_rules if _is_focus_selector(sel))
+    focus_prefixes = tuple(
+        re.sub(r":focus(?:-visible)?\b", "", sel).strip()
+        for sel in merged_rules
+        if _is_focus_selector(sel)
+    )
     for node, base_decls, node_vars in _walk_nodes_with_decls(root, merged_rules):
         if _is_hidden_node(node):
             continue
@@ -2061,10 +2140,10 @@ def check_focus_appearance(root: HtmlNode, file_path: str, lines: list[str]) -> 
                 continue
 
         if _suppresses_outline(base_decls) and not _has_focus_replacement(base_decls):
-            cls_tokens = {f".{c.lower()}" for c in (node.attr("class") or "").split()}
-            node_id = (node.attr("id") or "").strip().lower()
-            candidates = {node.tag, "*", ""} | cls_tokens | ({f"#{node_id}"} if node_id else set())
-            has_focus_rule = any(prefix in candidates for prefix in focus_prefixes)
+            has_focus_rule = any(
+                prefix == "" or _match_selector_specificity(node, prefix) is not None
+                for prefix in focus_prefixes
+            )
             if not has_focus_rule:
                 issues.append(_make_issue(
                     "focus-appearance",
