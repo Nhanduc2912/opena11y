@@ -136,6 +136,29 @@ class ScannerAndFixerTests(unittest.TestCase):
         self.assertNotIn("user-scalable=no", fixed)
         self.assertEqual(scan_path(edge).total_issues, 0)
 
+    def test_fixer_xml_lang_solo_viewport_rows_scope_and_video_autoplay(self) -> None:
+        doc = self.root / "media.html"
+        doc.write_text(
+            '<html xml:lang="fr_CA"><head><title>Media</title>'
+            '<meta name="viewport" content="user-scalable=no">'
+            '</head><body><main>'
+            '<table><tr><th scope="rows">Row</th><td>Val</td></tr></table>'
+            '<video autoplay><track kind="captions" src="c.vtt" srclang="fr"></video>'
+            '</main></body></html>',
+            encoding="utf-8",
+        )
+        changes = fix_path(doc, apply=True, default_lang="en")
+        self.assertEqual(
+            [c.rule_id for c in changes],
+            ["html-lang", "meta-viewport-zoom", "table-headers", "media-autoplay"],
+        )
+        fixed = doc.read_text(encoding="utf-8")
+        self.assertIn('<html lang="fr-CA" xml:lang="fr_CA">', fixed)
+        self.assertIn('content="width=device-width, initial-scale=1"', fixed)
+        self.assertIn('<th scope="row">', fixed)
+        self.assertIn("<video autoplay muted>", fixed)
+        self.assertEqual(scan_path(doc).total_issues, 0)
+
     def test_preview_fixes_and_interactive_fix(self) -> None:
         second = self.root / "second.html"
         second.write_text(

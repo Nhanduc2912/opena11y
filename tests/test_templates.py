@@ -250,6 +250,50 @@ class TemplateAdapterTests(unittest.TestCase):
             [("color-contrast", 3), ("target-size", 4)],
         )
 
+    def test_svelte_component_extraction_styles_and_directives(self) -> None:
+        svelte_bad = self.root / "Widget.svelte"
+        svelte_bad.write_text(
+            "<script lang=\"ts\">\n"
+            "  export let alt: string = 'Banner';\n"
+            "  const items: Array<string> = ['a', 'b'];\n"
+            "  function open() {}\n"
+            "</script>\n"
+            "\n"
+            "<div on:click|preventDefault={open}>Open modal</div>\n"
+            "{#if items.length > 0}\n"
+            "  <img src=\"/banner.png\" {alt} />\n"
+            "  <p class=\"dim\">Low contrast text</p>\n"
+            "{/if}\n"
+            "<button type=\"button\" role=\"tab\" aria-selected={true}>Tab</button>\n"
+            "\n"
+            "<style>\n"
+            "  .dim { color: #bbbbbb; background-color: #ffffff; }\n"
+            "</style>\n",
+            encoding="utf-8",
+        )
+        bad_report = scan_file(svelte_bad)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in bad_report.issues],
+            [
+                ("clickable-non-interactive", 7),
+                ("color-contrast", 10),
+            ],
+        )
+
+        svelte_good = self.root / "GoodCard.svelte"
+        svelte_good.write_text(
+            "<script>\n"
+            "  let label = 'Save';\n"
+            "</script>\n"
+            "<button type=\"button\" on:click={() => {}}>{label}</button>\n"
+            "<style>\n"
+            "  button { color: #ffffff; background-color: #0f172a; }\n"
+            "</style>\n",
+            encoding="utf-8",
+        )
+        good_report = scan_file(svelte_good)
+        self.assertEqual(good_report.issues, [])
+
 
 if __name__ == "__main__":
     unittest.main()

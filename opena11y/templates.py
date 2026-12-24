@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 
-TEMPLATE_EXTENSIONS = frozenset({".jsx", ".tsx", ".vue"})
+TEMPLATE_EXTENSIONS = frozenset({".jsx", ".tsx", ".vue", ".svelte"})
 
 COMPONENT_ONLY_SKIP_RULES = frozenset({
     "html-lang",
@@ -53,6 +53,12 @@ _VUE_EVENT_ATTR_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _VUE_INTERPOLATION_RE = re.compile(r"\{\{.*?\}\}", re.DOTALL)
+_SVELTE_SCRIPT_RE = re.compile(r"<script(?:\s[^>]*)?>.*?</script\s*>", re.IGNORECASE | re.DOTALL)
+_SVELTE_SHORTHAND_ATTRS = frozenset({
+    "alt", "title", "id", "for", "href", "src", "role", "autocomplete", "type",
+    "tabindex", "accesskey", "headers", "lang", "disabled", "hidden", "muted",
+    "autoplay", "readonly",
+})
 
 _HTML_TAG_NAMES = frozenset({
     "a", "abbr", "address", "area", "article", "aside", "audio",
@@ -304,6 +310,212 @@ def _normalize_jsx_attrs(raw_attrs: str) -> str:
     return "".join(out)
 
 
+def _normalize_svelte_attrs(raw_attrs: str) -> str:
+    """Normalize Svelte element attributes, directives, and braced expressions."""
+    out: list[str] = []
+    i = 0
+    n = len(raw_attrs)
+    while i < n:
+        ch = raw_attrs[i]
+        if ch.isspace():
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "{":
+            expr, next_i = _read_braced_expr(raw_attrs, i)
+            stripped = expr.strip()
+            newlines = _preserve_newlines(expr)
+            if stripped in _SVELTE_SHORTHAND_ATTRS:
+                if stripped in {"disabled", "hidden", "muted", "autoplay", "readonly"}:
+                    out.append(f"{stripped}{newlines}")
+                else:
+                    out.append(f'{stripped}="dynamic"{newlines}')
+            else:
+                out.append(newlines)
+            i = next_i
+            continue
+
+        name_start = i
+        while i < n and not raw_attrs[i].isspace() and raw_attrs[i] not in ("=", ">", "/"):
+            i += 1
+        attr_name = raw_attrs[name_start:i]
+        if not attr_name:
+            out.append(raw_attrs[i])
+            i += 1
+            continue
+
+        lower_name = attr_name.lower()
+        directive_event = ""
+        is_skip_directive = False
+        if lower_name.startswith("on:"):
+            event_part = lower_name[3:].split("|", 1)[0]
+            if event_part in {"click", "keydown", "keyup", "keypress"}:
+                directive_event = f"on{event_part}"
+            else:
+                is_skip_directive = True
+        elif lower_name.startswith(("bind:", "class:", "use:", "transition:", "in:", "out:", "animate:", "let:")):
+            is_skip_directive = True
+
+        ws_start = i
+        while i < n and raw_attrs[i].isspace():
+            i += 1
+        if i >= n or raw_attrs[i] != "=":
+            if directive_event:
+                out.append(f'{directive_event}="dynamic"')
+            elif not is_skip_directive:
+                out.append(attr_name)
+            out.append(raw_attrs[ws_start:i])
+            continue
+
+        i += 1  # skip '='
+        while i < n and raw_attrs[i].isspace():
+            i += 1
+        if i >= n:
+            if not is_skip_directive and not directive_event:
+                out.append(attr_name)
+            break
+
+        if raw_attrs[i] in ('"', "'"):
+            quote = raw_attrs[i]
+            val_start = i + 1
+            i += 1
+            while i < n and raw_attrs[i] != quote:
+                if raw_attrs[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                i += 1
+            val = raw_attrs[val_start:i]
+            if i < n:
+                i += 1
+            if directive_event:
+                out.append(f'{directive_event}="dynamic"{_preserve_newlines(val)}')
+            elif is_skip_directive:
+                out.append(_preserve_newlines(val))
+            else:
+                out.append(f'{attr_name}="{val}"')
+        elif raw_attrs[i] == "{":
+            expr, next_i = _read_braced_expr(raw_attrs, i)
+            expr_strip = expr.strip()
+            newlines = _preserve_newlines(expr)
+            if directive_event:
+                out.append(f'{directive_event}="dynamic"{newlines}')
+            elif is_skip_directive:
+                out.append(newlines)
+            elif (expr_strip.startswith('"') and expr_strip.endswith('"')) or (
+                expr_strip.startswith("'") and expr_strip.endswith("'")
+            ) or (
+                expr_strip.startswith("`") and expr_strip.endswith("`") and "${" not in expr_strip
+            ):
+                literal = expr_strip[1:-1].replace('"', "&quot;")
+                out.append(f'{attr_name}="{literal}"{newlines}')
+            elif lower_name == "tabindex" and expr_strip.lstrip("-").isdigit():
+                out.append(f'tabindex="{expr_strip}"{newlines}')
+            elif lower_name in {"muted", "autoplay", "hidden", "disabled", "readonly", "ismap"} and expr_strip in ("true", "false"):
+                if expr_strip == "true":
+                    out.append(f"{lower_name}{newlines}")
+                else:
+                    out.append(newlines)
+            elif lower_name.startswith("aria-") and expr_strip in ("true", "false"):
+                out.append(f'{attr_name}="{expr_strip}"{newlines}')
+            else:
+                out.append(f'{attr_name}="dynamic"{newlines}')
+            i = next_i
+        else:
+            val_start = i
+            while i < n and not raw_attrs[i].isspace():
+                i += 1
+            if directive_event:
+                out.append(f'{directive_event}="dynamic"')
+            elif not is_skip_directive:
+                out.append(f"{attr_name}={raw_attrs[val_start:i]}")
+
+    return "".join(out)
+
+
+def _extract_svelte_html(source: str) -> str:
+    """Extract normalized HTML and <style> blocks from a Svelte component while preserving lines."""
+    stripped_scripts = _SVELTE_SCRIPT_RE.sub(lambda m: _preserve_newlines(m.group(0)), source)
+    out: list[str] = []
+    i = 0
+    n = len(stripped_scripts)
+
+    while i < n:
+        ch = stripped_scripts[i]
+        if ch == "<":
+            # Preserve <style>...</style> verbatim so CSS contrast/target rules stay intact
+            style_m = re.match(r"<style(?:\s[^>]*)?>.*?</style\s*>", stripped_scripts[i:], re.IGNORECASE | re.DOTALL)
+            if style_m:
+                out.append(style_m.group(0))
+                i += len(style_m.group(0))
+                continue
+
+            close_m = re.match(r"</([a-zA-Z][a-zA-Z0-9-]*)\s*>", stripped_scripts[i:])
+            if close_m:
+                tag_name = close_m.group(1)
+                if tag_name.lower() in _HTML_TAG_NAMES:
+                    out.append(f"</{tag_name.lower()}>")
+                else:
+                    out.append(_preserve_newlines(close_m.group(0)))
+                i += len(close_m.group(0))
+                continue
+
+            open_m = re.match(r"<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])", stripped_scripts[i:])
+            if open_m:
+                tag_name = open_m.group(1)
+                j = i + len(open_m.group(0))
+                in_quote: str | None = None
+                brace_depth = 0
+                while j < n:
+                    c = stripped_scripts[j]
+                    if in_quote is not None:
+                        if c == "\\" and j + 1 < n:
+                            j += 2
+                            continue
+                        if c == in_quote:
+                            in_quote = None
+                        j += 1
+                        continue
+                    if c in ('"', "'", "`"):
+                        in_quote = c
+                    elif c == "{":
+                        brace_depth += 1
+                    elif c == "}":
+                        brace_depth = max(0, brace_depth - 1)
+                    elif c == ">" and brace_depth == 0:
+                        break
+                    j += 1
+
+                if j < n and stripped_scripts[j] == ">":
+                    raw_inner = stripped_scripts[i + len(open_m.group(0)) : j]
+                    self_closing = raw_inner.rstrip().endswith("/")
+                    if self_closing:
+                        raw_inner = raw_inner.rstrip()[:-1]
+                    if tag_name.lower() in _HTML_TAG_NAMES:
+                        norm_attrs = _normalize_svelte_attrs(raw_inner)
+                        suffix = "/>" if self_closing else ">"
+                        out.append(f"<{tag_name.lower()}{norm_attrs}{suffix}")
+                    else:
+                        out.append(_preserve_newlines(stripped_scripts[i : j + 1]))
+                    i = j + 1
+                    continue
+
+        if ch == "{":
+            expr, next_i = _read_braced_expr(stripped_scripts, i)
+            stripped = expr.strip()
+            newlines = _preserve_newlines(expr)
+            if not stripped or stripped[0] in ("#", ":", "/", "@"):
+                out.append(newlines)
+            else:
+                out.append(f"dynamic{newlines}")
+            i = next_i
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
 def _extract_jsx_html(source: str) -> str:
     """Extract normalized HTML-like elements from JSX/TSX preserving line numbers."""
     out: list[str] = []
@@ -395,12 +607,14 @@ def _extract_jsx_html(source: str) -> str:
 
 
 def extract_template_html(source: str, extension: str) -> tuple[str, bool]:
-    """Convert .jsx/.tsx/.vue source into HTML text + component_only flag."""
+    """Convert .jsx/.tsx/.vue/.svelte source into HTML text + component_only flag."""
     ext = extension.lower()
     if ext == ".vue":
         html_text = _extract_vue_template(source)
     elif ext in {".jsx", ".tsx"}:
         html_text = _extract_jsx_html(source)
+    elif ext == ".svelte":
+        html_text = _extract_svelte_html(source)
     else:
         return source, False
 

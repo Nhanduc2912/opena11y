@@ -15,12 +15,17 @@ from opena11y.scanner import collect_html_files
 _BCP47_TAG_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$")
 _HTML_TAG_RE = re.compile(r"<html([^>]*)>", re.IGNORECASE)
 _LANG_ATTR_RE = re.compile(r"(?<![a-zA-Z0-9_:-])lang\s*=\s*(['\"])(.*?)\1", re.IGNORECASE | re.DOTALL)
+_XML_LANG_ATTR_RE = re.compile(r"(?<![a-zA-Z0-9_-])xml:lang\s*=\s*(['\"])(.*?)\1", re.IGNORECASE | re.DOTALL)
 _IMG_NO_ALT_RE = re.compile(r"<img(?![^>]*(?<![a-zA-Z0-9_:-])alt\s*=)([^>]*?)(/?)>", re.IGNORECASE)
 _HIDDEN_ATTR_RE = re.compile(r"(?<![a-zA-Z0-9_:-])hidden(?:\s*=|\s|$)", re.IGNORECASE)
 _ARIA_HIDDEN_TRUE_RE = re.compile(r"(?<![a-zA-Z0-9_:-])aria-hidden\s*=\s*(['\"])\s*true\s*\1", re.IGNORECASE)
 _ROLE_PRESENTATION_RE = re.compile(r"(?<![a-zA-Z0-9_:-])role\s*=\s*(['\"])\s*(?:presentation|none)\s*\1", re.IGNORECASE)
-_TH_SCOPE_COLUMN_RE = re.compile(
-    r"(<th\b[^>]*?(?<![a-zA-Z0-9_:-])scope\s*=\s*(['\"]))\s*column\s*(\2[^>]*>)",
+_TH_SCOPE_PLURAL_RE = re.compile(
+    r"(<th\b[^>]*?(?<![a-zA-Z0-9_:-])scope\s*=\s*(['\"]))\s*(column|columns|rows)\s*(\2[^>]*>)",
+    re.IGNORECASE,
+)
+_VIDEO_AUTOPLAY_RE = re.compile(
+    r"<video(?=(?:[^>]*?(?<![a-zA-Z0-9_:-])autoplay(?:\s*=|\s|>)))(?![^>]*(?<![a-zA-Z0-9_:-])muted(?:\s*=|\s|>))([^>]*)>",
     re.IGNORECASE,
 )
 _VIEWPORT_META_RE = re.compile(
@@ -50,7 +55,10 @@ def _strip_zoom_block(content: str) -> tuple[str, bool]:
     parts = [part.strip() for part in re.split(r"[,;]", content)]
     kept = [part for part in parts if part and not _is_bad_zoom_directive(part)]
     removed = any(_is_bad_zoom_directive(part) for part in parts if part)
-    return ", ".join(kept), removed
+    cleaned = ", ".join(kept)
+    if removed and not cleaned:
+        cleaned = "width=device-width, initial-scale=1"
+    return cleaned, removed
 
 
 def fix_html_text(
@@ -68,6 +76,14 @@ def fix_html_text(
         attrs = match.group(1)
         line = updated[: match.start()].count("\n") + 1
         lang_match = _LANG_ATTR_RE.search(attrs)
+        xml_match = _XML_LANG_ATTR_RE.search(attrs)
+        xml_candidate = ""
+        if xml_match is not None:
+            raw_xml = xml_match.group(2).strip().replace("_", "-")
+            if _BCP47_TAG_RE.match(raw_xml):
+                xml_candidate = raw_xml
+        chosen_lang = xml_candidate or default_lang
+
         if lang_match is None:
             if "html-lang" in disabled:
                 return match.group(0)
@@ -75,20 +91,20 @@ def fix_html_text(
                 file_path=file_path,
                 rule_id="html-lang",
                 line=line,
-                description=f'Added lang="{default_lang}" to <html>.',
+                description=f'Added lang="{chosen_lang}" to <html>.',
             ))
-            return f'<html lang="{default_lang}"{attrs}>'
+            return f'<html lang="{chosen_lang}"{attrs}>'
         raw_lang = lang_match.group(2)
         if not raw_lang.strip():
             if "html-lang" in disabled:
                 return match.group(0)
             quote = lang_match.group(1)
-            new_attrs = attrs[: lang_match.start(2)] + default_lang + attrs[lang_match.end(2) :]
+            new_attrs = attrs[: lang_match.start(2)] + chosen_lang + attrs[lang_match.end(2) :]
             changes.append(FixChange(
                 file_path=file_path,
                 rule_id="html-lang",
                 line=line,
-                description=f'Updated empty lang={quote}{quote} to lang="{default_lang}" on <html>.',
+                description=f'Updated empty lang={quote}{quote} to lang="{chosen_lang}" on <html>.',
             ))
             return f"<html{new_attrs}>"
         if "_" in raw_lang and "html-lang-valid" not in disabled:
@@ -156,16 +172,34 @@ def fix_html_text(
 
     def _fix_th_scope(match: re.Match[str]) -> str:
         line = updated[: match.start()].count("\n") + 1
+        raw_scope = match.group(3).lower()
+        target_scope = "row" if raw_scope == "rows" else "col"
         changes.append(FixChange(
             file_path=file_path,
             rule_id="table-headers",
             line=line,
-            description='Normalized invalid <th scope="column"> to scope="col".',
+            description=f'Normalized invalid <th scope="{raw_scope}"> to scope="{target_scope}".',
         ))
-        return f"{match.group(1)}col{match.group(3)}"
+        return f"{match.group(1)}{target_scope}{match.group(4)}"
 
     if "table-headers" not in disabled:
-        updated = _TH_SCOPE_COLUMN_RE.sub(_fix_th_scope, updated)
+        updated = _TH_SCOPE_PLURAL_RE.sub(_fix_th_scope, updated)
+
+    def _fix_video_autoplay(match: re.Match[str]) -> str:
+        attrs = match.group(1)
+        if _HIDDEN_ATTR_RE.search(attrs) or _ARIA_HIDDEN_TRUE_RE.search(attrs):
+            return match.group(0)
+        line = updated[: match.start()].count("\n") + 1
+        changes.append(FixChange(
+            file_path=file_path,
+            rule_id="media-autoplay",
+            line=line,
+            description="Added muted attribute to auto-playing <video>.",
+        ))
+        return f"<video{attrs} muted>"
+
+    if "media-autoplay" not in disabled:
+        updated = _VIDEO_AUTOPLAY_RE.sub(_fix_video_autoplay, updated)
     return updated, changes
 
 
