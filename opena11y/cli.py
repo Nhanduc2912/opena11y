@@ -21,6 +21,7 @@ from opena11y.reporters import (
     format_json,
     format_junit,
     format_markdown,
+    format_rules_markdown,
     format_sarif,
     format_text,
 )
@@ -95,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan_cmd.add_argument(
         "--templates",
         action="store_true",
-        help="Also scan .jsx, .tsx, and .vue template files when scanning a directory.",
+        help="Also scan .jsx, .tsx, .vue, .svelte, and .astro template files when scanning a directory.",
     )
     scan_cmd.add_argument(
         "-w",
@@ -132,6 +133,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     fix_cmd.add_argument("--lang", default=None, help="Default language tag for missing <html lang>.")
     fix_cmd.add_argument("--config", type=Path, default=None, help="Path to .opena11y.json configuration file.")
+    fix_cmd.add_argument(
+        "--rule",
+        action="append",
+        default=[],
+        metavar="RULE_ID",
+        help="Apply fixes only for the specified rule ID(s) (can be repeated).",
+    )
+    fix_cmd.add_argument(
+        "--disable-rule",
+        action="append",
+        default=[],
+        metavar="RULE_ID",
+        help="Disable fixing a specific rule ID (can be repeated).",
+    )
+    fix_cmd.add_argument(
+        "--ignore",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help="Ignore files matching glob pattern (can be repeated).",
+    )
 
     rules_cmd = subparsers.add_parser("rules", help="List all supported WCAG accessibility rules.")
     rules_cmd.add_argument("--rule", default=None, metavar="RULE_ID", help="Show full details for a single rule ID.")
@@ -149,7 +171,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rules_cmd.add_argument(
         "--format",
-        choices=["text", "json"],
+        choices=["text", "json", "md"],
         default="text",
         help="Output format for rules (default: text).",
     )
@@ -166,7 +188,7 @@ def build_parser() -> argparse.ArgumentParser:
     init_cmd.add_argument(
         "--templates",
         action="store_true",
-        help="Enable scanning of .jsx, .tsx, .vue, and .svelte templates by default.",
+        help="Enable scanning of .jsx, .tsx, .vue, .svelte, and .astro templates by default.",
     )
     init_cmd.add_argument(
         "--force",
@@ -241,6 +263,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "suggestion": rule.suggestion,
                 }, indent=2))
                 return 0
+            if args.format == "md":
+                print(format_rules_markdown([rule]))
+                return 0
             print(f"{rule.rule_id} [{rule.severity.value.upper()}] - {rule.title}")
             print(f"  WCAG: {rule.wcag}")
             print(f"  Why:  {rule.description}")
@@ -264,6 +289,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 }
                 for r in filtered_rules
             ], indent=2))
+            return 0
+        if args.format == "md":
+            print(format_rules_markdown(filtered_rules))
             return 0
         for rule in filtered_rules:
             print(f"{rule.rule_id:<28} [{rule.severity.value:<8}] WCAG {rule.wcag:<18} {rule.title}")
@@ -361,14 +389,35 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "fix":
         try:
+            fix_disabled = _resolve_cli_disabled_rules(args.rule, args.disable_rule)
             cfg = load_config(args.target, config_path=args.config)
             default_lang = args.lang or cfg.default_lang or "en"
+            fix_ignores = tuple(args.ignore)
             if args.interactive:
-                interactive_fix(args.target, default_lang=default_lang, config=cfg)
+                interactive_fix(
+                    args.target,
+                    default_lang=default_lang,
+                    config=cfg,
+                    disabled_rules=fix_disabled,
+                    ignore_patterns=fix_ignores,
+                )
                 return 0
-            previews = preview_fixes(args.target, default_lang=default_lang, config=cfg)
+            previews = preview_fixes(
+                args.target,
+                default_lang=default_lang,
+                config=cfg,
+                disabled_rules=fix_disabled,
+                ignore_patterns=fix_ignores,
+            )
             if args.apply:
-                changes = fix_path(args.target, apply=True, default_lang=default_lang, config=cfg)
+                changes = fix_path(
+                    args.target,
+                    apply=True,
+                    default_lang=default_lang,
+                    config=cfg,
+                    disabled_rules=fix_disabled,
+                    ignore_patterns=fix_ignores,
+                )
             else:
                 changes = [ch for preview in previews for ch in preview.changes]
         except (FileNotFoundError, ValueError) as exc:

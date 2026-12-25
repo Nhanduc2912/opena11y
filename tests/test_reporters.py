@@ -84,6 +84,8 @@ class ReporterTests(unittest.TestCase):
         self.assertIn('data-rule-filter="img-alt"', html_report)
         self.assertIn('id="issue-search"', html_report)
         self.assertIn('id="filter-status"', html_report)
+        self.assertIn('id="empty-filter-msg"', html_report)
+        self.assertIn('<pre tabindex="0">', html_report)
         self.assertIn('href="#report-main"', html_report)
         # Ensure HTML snippets are escaped, not raw tags
         self.assertIn("&lt;img src=&quot;banner.png&quot;&gt;", html_report)
@@ -115,6 +117,7 @@ class ReporterTests(unittest.TestCase):
         diff_html = format_fix_diff_html(previews)
         self.assertIn("OpenA11y Auto-Fix Diff Preview", diff_html)
         self.assertIn("&lt;html lang=&quot;en&quot;&gt;", diff_html)
+        self.assertIn('tabindex="0" role="region"', diff_html)
         # Self-audit: the generated HTML diff preview itself must have 0 accessibility issues
         issues = run_rules(parse_html(diff_html), "fix-diff.html", diff_html)
         self.assertEqual(issues, [])

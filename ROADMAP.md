@@ -61,3 +61,9 @@
 - [x] New WCAG 2.1/2.2 & WAI-ARIA 1.2 rules: `aria-command-name`, `aria-input-field-name`, `aria-prohibited-attr`, `aria-required-parent`, `aria-required-children`, `fieldset-legend`, and `summary-name`
 - [x] Svelte (`.svelte`) component template extraction (preserving `<style>` blocks, stripping `<script>`, normalizing directives/shorthand) and safe fixer upgrades (`xml:lang` inference, solo viewport fallback, plural `th` scope, `<video autoplay>` muting)
 - [x] RFC 4180 CSV reporter (`--format csv`), `--min-score` / `minScore` CI gate, and `opena11y init` project scaffolding command
+
+## Phase 11: CSS Math/Color Spaces, Level 4 Selectors, Astro Support & 60 WCAG Rules (Complete)
+- [x] CSS Color 4 `prophoto-rgb` / `rec2020`, CSS Color 5 `color-mix()` in `hsl`/`hwb`/`lab`/`lch`/`oklch` (with hue interpolation methods), physical length units (`pc`, `in`, `cm`, `mm`, `q`), full `calc()`/`min()`/`max()`/`clamp()` math evaluation, CSS Selectors Level 4 (`:has()`, `:nth-last-child()`, `:first-of-type`, `:last-of-type`, `:only-of-type`, `:nth-of-type()`), and `display: none` / `visibility: hidden` awareness
+- [x] 7 new WCAG 2.1/2.2 & WAI-ARIA rules (60 total): `aria-hidden-body`, `presentation-role-conflict`, `empty-table-header`, `aria-treeitem-name`, `aria-tooltip-name`, `image-redundant-alt`, and `scrollable-region-focusable`
+- [x] Astro (`.astro`) component template extraction (frontmatter stripping, `class:list`, `set:text`/`set:html`, `<style>` preservation), Svelte `style:*` directive merging, and safe `aria-hidden-body` auto-fix
+- [x] `opena11y fix --rule`/`--disable-rule`/`--ignore` flags, `opena11y rules --format md` Markdown catalog, keyboard-scrollable HTML report snippets/diffs (`tabindex="0"`), and `/` search shortcut in HTML reports

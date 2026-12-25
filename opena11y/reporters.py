@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from pathlib import PurePosixPath
 
 from opena11y import __version__
-from opena11y.models import AuditSummary, FileFixPreview, Severity
+from opena11y.models import AuditSummary, FileFixPreview, RuleInfo, Severity
 from opena11y.rules import RULES_REGISTRY
 
 
@@ -494,6 +494,7 @@ def format_html(summary: AuditSummary) -> str:
       <p id="filter-status" class="filter-status" role="status" aria-live="polite">Showing {summary.total_issues} of {summary.total_issues} issue(s).</p>
       {top_rules_html}
       {''.join(sections)}
+      <p id="empty-filter-msg" class="ok-msg" hidden>No issues match the current filters.</p>
     </main>
   </div>
   <script>
@@ -502,15 +503,19 @@ def format_html(summary: AuditSummary) -> str:
       var activeRule = '';
       var searchInput = document.getElementById('issue-search');
       var statusEl = document.getElementById('filter-status');
+      var emptyMsgEl = document.getElementById('empty-filter-msg');
       var totalCount = {summary.total_issues};
 
       function applyFilters() {{
         var query = searchInput ? searchInput.value.trim().toLowerCase() : '';
         var visibleCount = 0;
+        var visibleCards = 0;
         document.querySelectorAll('[data-file-card]').forEach(function (card) {{
           var rows = card.querySelectorAll('tr[data-severity]');
           if (!rows.length) {{
-            card.hidden = activeSeverity !== 'all' || Boolean(activeRule) || Boolean(query);
+            var hideEmptyCard = activeSeverity !== 'all' || Boolean(activeRule) || Boolean(query);
+            card.hidden = hideEmptyCard;
+            if (!hideEmptyCard) {{ visibleCards += 1; }}
             return;
           }}
           var cardText = card.querySelector('h2') ? card.querySelector('h2').textContent.toLowerCase() : '';
@@ -527,9 +532,13 @@ def format_html(summary: AuditSummary) -> str:
             }}
           }});
           card.hidden = cardVisible === 0;
+          if (!card.hidden) {{ visibleCards += 1; }}
         }});
         if (statusEl) {{
           statusEl.textContent = 'Showing ' + visibleCount + ' of ' + totalCount + ' issue(s).';
+        }}
+        if (emptyMsgEl) {{
+          emptyMsgEl.hidden = totalCount === 0 || visibleCards > 0;
         }}
       }}
 
@@ -556,6 +565,15 @@ def format_html(summary: AuditSummary) -> str:
 
       if (searchInput) {{
         searchInput.addEventListener('input', applyFilters);
+        document.addEventListener('keydown', function (ev) {{
+          if (ev.key === '/' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {{
+            var tag = document.activeElement ? document.activeElement.tagName : '';
+            if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {{
+              ev.preventDefault();
+              searchInput.focus();
+            }}
+          }}
+        }});
       }}
 
       var resetBtn = document.getElementById('reset-filters');
@@ -734,3 +752,20 @@ def format_fix_diff_html(previews: list[FileFixPreview]) -> str:
 </body>
 </html>
 """
+
+
+def format_rules_markdown(rules: list[RuleInfo]) -> str:
+    """Format supported WCAG rules as a Markdown table."""
+    lines = [
+        "# OpenA11y WCAG Rules",
+        "",
+        f"Total rules: {len(rules)}",
+        "",
+        "| Rule ID | Severity | WCAG | Title |",
+        "|---|---|---|---|",
+    ]
+    for rule in rules:
+        safe_wcag = rule.wcag.replace("|", "\\|")
+        safe_title = rule.title.replace("|", "\\|")
+        lines.append(f"| `{rule.rule_id}` | {rule.severity.value} | {safe_wcag} | {safe_title} |")
+    return "\n".join(lines)

@@ -167,6 +167,33 @@ class CliTests(unittest.TestCase):
             cfg2 = json.loads((Path(tmp) / ".opena11y.json").read_text(encoding="utf-8"))
             self.assertEqual(cfg2["defaultLang"], "en")
 
+    def test_rules_markdown_and_fix_rule_ignore_flags(self) -> None:
+        code_md, out_md = self._run("rules", "--severity", "critical", "--format", "md")
+        self.assertEqual(code_md, 0)
+        self.assertIn("# OpenA11y WCAG Rules", out_md)
+        self.assertIn("| `aria-hidden-body` | critical |", out_md)
+
+        code_one_md, out_one_md = self._run("rules", "--rule", "aria-hidden-body", "--format", "md")
+        self.assertEqual(code_one_md, 0)
+        self.assertIn("Total rules: 1", out_one_md)
+
+        code_fix_rule, out_fix_rule = self._run(
+            "fix",
+            str(EXAMPLES_DIR / "bad_page.html"),
+            "--rule",
+            "img-alt",
+            "--format",
+            "json",
+        )
+        self.assertEqual(code_fix_rule, 0)
+        payload = json.loads(out_fix_rule)
+        self.assertEqual(payload["total_changes"], 1)
+        self.assertEqual(payload["files"][0]["changes"][0]["rule_id"], "img-alt")
+
+        code_fix_bad, out_fix_bad = self._run("fix", str(EXAMPLES_DIR / "bad_page.html"), "--disable-rule", "bad-id")
+        self.assertEqual(code_fix_bad, 2)
+        self.assertIn("Unknown rule ID", out_fix_bad)
+
 
 if __name__ == "__main__":
     unittest.main()
