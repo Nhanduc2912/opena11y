@@ -294,6 +294,59 @@ class TemplateAdapterTests(unittest.TestCase):
         good_report = scan_file(svelte_good)
         self.assertEqual(good_report.issues, [])
 
+    def test_svelte_style_directives_and_astro_components(self) -> None:
+        svelte_styled = self.root / "StyleDirectives.svelte"
+        svelte_styled.write_text(
+            "<p style:color=\"#aaaaaa\" style:background-color=\"#ffffff\">Low contrast</p>\n"
+            "<button type=\"button\" style=\"width: 16px\" style:height=\"16px\">x</button>\n"
+            "<p style:color=\"#111111\" style:background-color=\"#ffffff\">Readable</p>\n",
+            encoding="utf-8",
+        )
+        svelte_report = scan_file(svelte_styled)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in svelte_report.issues],
+            [("color-contrast", 1), ("target-size", 2)],
+        )
+
+        astro_bad = self.root / "Layout.astro"
+        astro_bad.write_text(
+            "---\n"
+            "const { title = 'Community', bodyHtml } = Astro.props;\n"
+            "---\n"
+            "<html lang=\"en\">\n"
+            "<head><title>{title}</title></head>\n"
+            "<body>\n"
+            "  <main>\n"
+            "    <img src=\"/hero.png\" />\n"
+            "    <p class:list={['lead', { active: true }]} class=\"muted\">Muted text</p>\n"
+            "    <button type=\"button\" set:text={title}></button>\n"
+            "  </main>\n"
+            "</body>\n"
+            "</html>\n"
+            "<style is:global>\n"
+            "  .muted { color: #bbbbbb; background-color: #ffffff; }\n"
+            "</style>\n",
+            encoding="utf-8",
+        )
+        astro_report = scan_file(astro_bad)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in astro_report.issues],
+            [("img-alt", 8), ("color-contrast", 9)],
+        )
+
+        astro_good = self.root / "Card.astro"
+        astro_good.write_text(
+            "---\n"
+            "const altText = 'Workshop';\n"
+            "---\n"
+            "<article>\n"
+            "  <img src=\"/w.png\" alt={altText} />\n"
+            "  <button type=\"button\" client:load>Register</button>\n"
+            "</article>\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(scan_file(astro_good).issues, [])
+
 
 if __name__ == "__main__":
     unittest.main()

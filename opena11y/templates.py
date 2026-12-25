@@ -1,11 +1,11 @@
-"""Template adapters for extracting auditable HTML trees from JSX, TSX, and Vue files."""
+"""Template adapters for extracting auditable HTML trees from JSX, TSX, Vue, Svelte, and Astro files."""
 
 from __future__ import annotations
 
 import re
 
 
-TEMPLATE_EXTENSIONS = frozenset({".jsx", ".tsx", ".vue", ".svelte"})
+TEMPLATE_EXTENSIONS = frozenset({".jsx", ".tsx", ".vue", ".svelte", ".astro"})
 
 COMPONENT_ONLY_SKIP_RULES = frozenset({
     "html-lang",
@@ -54,6 +54,8 @@ _VUE_EVENT_ATTR_RE = re.compile(
 )
 _VUE_INTERPOLATION_RE = re.compile(r"\{\{.*?\}\}", re.DOTALL)
 _SVELTE_SCRIPT_RE = re.compile(r"<script(?:\s[^>]*)?>.*?</script\s*>", re.IGNORECASE | re.DOTALL)
+_ASTRO_FRONTMATTER_RE = re.compile(r"\A[ \t]*---[ \t]*\r?\n.*?\r?\n---(?=[ \t]*(?:\r?\n|$))", re.DOTALL)
+_ASTRO_SCRIPT_RE = re.compile(r"<script(?:\s[^>]*)?>.*?</script\s*>", re.IGNORECASE | re.DOTALL)
 _SVELTE_SHORTHAND_ATTRS = frozenset({
     "alt", "title", "id", "for", "href", "src", "role", "autocomplete", "type",
     "tabindex", "accesskey", "headers", "lang", "disabled", "hidden", "muted",
@@ -311,8 +313,11 @@ def _normalize_jsx_attrs(raw_attrs: str) -> str:
 
 
 def _normalize_svelte_attrs(raw_attrs: str) -> str:
-    """Normalize Svelte element attributes, directives, and braced expressions."""
+    """Normalize Svelte element attributes, directives, style:* bindings, and braced expressions."""
     out: list[str] = []
+    style_decls: list[str] = []
+    existing_style_idx: int | None = None
+    existing_style_val = ""
     i = 0
     n = len(raw_attrs)
     while i < n:
@@ -346,6 +351,8 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
 
         lower_name = attr_name.lower()
         directive_event = ""
+        style_prop = ""
+        style_important = False
         is_skip_directive = False
         if lower_name.startswith("on:"):
             event_part = lower_name[3:].split("|", 1)[0]
@@ -353,6 +360,10 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
                 directive_event = f"on{event_part}"
             else:
                 is_skip_directive = True
+        elif lower_name.startswith("style:"):
+            style_parts = lower_name[6:].split("|")
+            style_prop = style_parts[0]
+            style_important = "important" in style_parts[1:]
         elif lower_name.startswith(("bind:", "class:", "use:", "transition:", "in:", "out:", "animate:", "let:")):
             is_skip_directive = True
 
@@ -362,6 +373,8 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
         if i >= n or raw_attrs[i] != "=":
             if directive_event:
                 out.append(f'{directive_event}="dynamic"')
+            elif style_prop:
+                pass
             elif not is_skip_directive:
                 out.append(attr_name)
             out.append(raw_attrs[ws_start:i])
@@ -371,7 +384,7 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
         while i < n and raw_attrs[i].isspace():
             i += 1
         if i >= n:
-            if not is_skip_directive and not directive_event:
+            if not is_skip_directive and not directive_event and not style_prop:
                 out.append(attr_name)
             break
 
@@ -389,8 +402,16 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
                 i += 1
             if directive_event:
                 out.append(f'{directive_event}="dynamic"{_preserve_newlines(val)}')
+            elif style_prop:
+                suffix = " !important" if style_important else ""
+                style_decls.append(f"{style_prop}: {val}{suffix}")
+                out.append(_preserve_newlines(val))
             elif is_skip_directive:
                 out.append(_preserve_newlines(val))
+            elif lower_name == "style":
+                existing_style_idx = len(out)
+                existing_style_val = val
+                out.append(f'style="{val}"')
             else:
                 out.append(f'{attr_name}="{val}"')
         elif raw_attrs[i] == "{":
@@ -399,6 +420,16 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
             newlines = _preserve_newlines(expr)
             if directive_event:
                 out.append(f'{directive_event}="dynamic"{newlines}')
+            elif style_prop:
+                if (expr_strip.startswith('"') and expr_strip.endswith('"')) or (
+                    expr_strip.startswith("'") and expr_strip.endswith("'")
+                ) or (
+                    expr_strip.startswith("`") and expr_strip.endswith("`") and "${" not in expr_strip
+                ):
+                    literal = expr_strip[1:-1].replace('"', "&quot;")
+                    suffix = " !important" if style_important else ""
+                    style_decls.append(f"{style_prop}: {literal}{suffix}")
+                out.append(newlines)
             elif is_skip_directive:
                 out.append(newlines)
             elif (expr_strip.startswith('"') and expr_strip.endswith('"')) or (
@@ -407,6 +438,9 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
                 expr_strip.startswith("`") and expr_strip.endswith("`") and "${" not in expr_strip
             ):
                 literal = expr_strip[1:-1].replace('"', "&quot;")
+                if lower_name == "style":
+                    existing_style_idx = len(out)
+                    existing_style_val = literal
                 out.append(f'{attr_name}="{literal}"{newlines}')
             elif lower_name == "tabindex" and expr_strip.lstrip("-").isdigit():
                 out.append(f'tabindex="{expr_strip}"{newlines}')
@@ -426,8 +460,20 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
                 i += 1
             if directive_event:
                 out.append(f'{directive_event}="dynamic"')
+            elif style_prop:
+                suffix = " !important" if style_important else ""
+                style_decls.append(f"{style_prop}: {raw_attrs[val_start:i]}{suffix}")
             elif not is_skip_directive:
                 out.append(f"{attr_name}={raw_attrs[val_start:i]}")
+
+    if style_decls:
+        merged_css = "; ".join(style_decls)
+        if existing_style_idx is not None:
+            base = existing_style_val.rstrip("; ")
+            combined = f"{base}; {merged_css}" if base else merged_css
+            out[existing_style_idx] = f'style="{combined}"'
+        else:
+            out.append(f' style="{merged_css}"')
 
     return "".join(out)
 
@@ -606,8 +652,119 @@ def _extract_jsx_html(source: str) -> str:
     return "".join(out)
 
 
+def _normalize_astro_attrs(raw_attrs: str) -> tuple[str, bool]:
+    """Normalize Astro attributes and directives, returning (attrs, injects_text)."""
+    cleaned = raw_attrs
+    injects_text = bool(re.search(r"(?<![a-zA-Z0-9_:-])set:(?:html|text)\s*=", cleaned, re.IGNORECASE))
+
+    # Strip Astro-only directives while keeping line count intact via _normalize_jsx_attrs
+    normalized = _normalize_jsx_attrs(cleaned)
+    normalized = re.sub(
+        r"(?<![a-zA-Z0-9_:-])class:list\s*=\s*\"[^\"]*\"",
+        'class="dynamic"',
+        normalized,
+        flags=re.IGNORECASE,
+    )
+    normalized = re.sub(
+        r"(?<![a-zA-Z0-9_:-])(?:set:html|set:text|is:global|is:inline|is:raw|define:vars|client:[a-zA-Z0-9_-]+|transition:[a-zA-Z0-9_-]+)(?:\s*=\s*\"[^\"]*\")?",
+        lambda m: _preserve_newlines(m.group(0)),
+        normalized,
+        flags=re.IGNORECASE,
+    )
+    return normalized, injects_text
+
+
+def _extract_astro_html(source: str) -> str:
+    """Extract normalized HTML and <style> blocks from an Astro (.astro) component."""
+    body = _ASTRO_FRONTMATTER_RE.sub(lambda m: _preserve_newlines(m.group(0)), source)
+    body = _ASTRO_SCRIPT_RE.sub(lambda m: _preserve_newlines(m.group(0)), body)
+    out: list[str] = []
+    i = 0
+    n = len(body)
+
+    while i < n:
+        ch = body[i]
+        if ch == "<":
+            style_m = re.match(r"<style(?:\s[^>]*)?>.*?</style\s*>", body[i:], re.IGNORECASE | re.DOTALL)
+            if style_m:
+                out.append(style_m.group(0))
+                i += len(style_m.group(0))
+                continue
+
+            close_m = re.match(r"</([a-zA-Z][a-zA-Z0-9-]*)\s*>", body[i:])
+            if close_m:
+                tag_name = close_m.group(1)
+                if tag_name.lower() in _HTML_TAG_NAMES:
+                    out.append(f"</{tag_name.lower()}>")
+                else:
+                    out.append(_preserve_newlines(close_m.group(0)))
+                i += len(close_m.group(0))
+                continue
+
+            open_m = re.match(r"<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])", body[i:])
+            if open_m:
+                tag_name = open_m.group(1)
+                j = i + len(open_m.group(0))
+                in_quote: str | None = None
+                brace_depth = 0
+                while j < n:
+                    c = body[j]
+                    if in_quote is not None:
+                        if c == "\\" and j + 1 < n:
+                            j += 2
+                            continue
+                        if c == in_quote:
+                            in_quote = None
+                        j += 1
+                        continue
+                    if c in ('"', "'", "`"):
+                        in_quote = c
+                    elif c == "{":
+                        brace_depth += 1
+                    elif c == "}":
+                        brace_depth = max(0, brace_depth - 1)
+                    elif c == ">" and brace_depth == 0:
+                        break
+                    j += 1
+
+                if j < n and body[j] == ">":
+                    raw_inner = body[i + len(open_m.group(0)) : j]
+                    self_closing = raw_inner.rstrip().endswith("/")
+                    if self_closing:
+                        raw_inner = raw_inner.rstrip()[:-1]
+                    if tag_name.lower() in _HTML_TAG_NAMES:
+                        norm_attrs, injects_text = _normalize_astro_attrs(raw_inner)
+                        suffix = "/>" if self_closing else ">"
+                        injected = "dynamic" if (injects_text and not self_closing) else ""
+                        out.append(f"<{tag_name.lower()}{norm_attrs}{suffix}{injected}")
+                    else:
+                        out.append(_preserve_newlines(body[i : j + 1]))
+                    i = j + 1
+                    continue
+
+        if ch == "{":
+            expr, next_i = _read_braced_expr(body, i)
+            stripped = expr.strip()
+            newlines = _preserve_newlines(expr)
+            if stripped.startswith("/*") and stripped.endswith("*/"):
+                out.append(newlines)
+            elif "<" in stripped:
+                out.append(_extract_astro_html(expr))
+            elif stripped:
+                out.append(f"dynamic{newlines}")
+            else:
+                out.append(newlines)
+            i = next_i
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
 def extract_template_html(source: str, extension: str) -> tuple[str, bool]:
-    """Convert .jsx/.tsx/.vue/.svelte source into HTML text + component_only flag."""
+    """Convert .jsx/.tsx/.vue/.svelte/.astro source into HTML text + component_only flag."""
     ext = extension.lower()
     if ext == ".vue":
         html_text = _extract_vue_template(source)
@@ -615,6 +772,8 @@ def extract_template_html(source: str, extension: str) -> tuple[str, bool]:
         html_text = _extract_jsx_html(source)
     elif ext == ".svelte":
         html_text = _extract_svelte_html(source)
+    elif ext == ".astro":
+        html_text = _extract_astro_html(source)
     else:
         return source, False
 

@@ -28,6 +28,10 @@ _VIDEO_AUTOPLAY_RE = re.compile(
     r"<video(?=(?:[^>]*?(?<![a-zA-Z0-9_:-])autoplay(?:\s*=|\s|>)))(?![^>]*(?<![a-zA-Z0-9_:-])muted(?:\s*=|\s|>))([^>]*)>",
     re.IGNORECASE,
 )
+_BODY_ARIA_HIDDEN_RE = re.compile(
+    r"<body([^>]*?)(?<![a-zA-Z0-9_:-])aria-hidden\s*=\s*(['\"])\s*true\s*\2([^>]*)>",
+    re.IGNORECASE | re.DOTALL,
+)
 _VIEWPORT_META_RE = re.compile(
     r"<meta\b([^>]*(?<![a-zA-Z0-9_:-])name\s*=\s*(['\"])viewport\2[^>]*)>",
     re.IGNORECASE,
@@ -200,6 +204,24 @@ def fix_html_text(
 
     if "media-autoplay" not in disabled:
         updated = _VIDEO_AUTOPLAY_RE.sub(_fix_video_autoplay, updated)
+
+    def _fix_body_aria_hidden(match: re.Match[str]) -> str:
+        before = match.group(1)
+        after = match.group(3)
+        line = updated[: match.start()].count("\n") + 1
+        changes.append(FixChange(
+            file_path=file_path,
+            rule_id="aria-hidden-body",
+            line=line,
+            description='Removed aria-hidden="true" from <body> so assistive tech can access the page.',
+        ))
+        joined = f"{before.rstrip()}{after}" if (before.strip() and after.strip()) else f"{before.strip()}{after.strip()}"
+        if joined and not joined[0].isspace():
+            joined = " " + joined
+        return f"<body{joined}>"
+
+    if "aria-hidden-body" not in disabled:
+        updated = _BODY_ARIA_HIDDEN_RE.sub(_fix_body_aria_hidden, updated, count=1)
     return updated, changes
 
 

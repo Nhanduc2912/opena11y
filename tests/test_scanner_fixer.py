@@ -228,6 +228,20 @@ class ScannerAndFixerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             watch_path(self.root, interval=0)
 
+    def test_fixer_removes_aria_hidden_on_body(self) -> None:
+        doc = self.root / "hidden_body.html"
+        doc.write_text(
+            '<html lang="en"><head><title>Body Hidden</title></head>'
+            '<body class="page" aria-hidden="true" id="app"><main>Content</main></body></html>',
+            encoding="utf-8",
+        )
+        changes = fix_path(doc, apply=True)
+        self.assertEqual([c.rule_id for c in changes], ["aria-hidden-body"])
+        fixed = doc.read_text(encoding="utf-8")
+        self.assertIn('<body class="page" id="app">', fixed)
+        self.assertNotIn("aria-hidden", fixed)
+        self.assertEqual(scan_path(doc).total_issues, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
