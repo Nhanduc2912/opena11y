@@ -171,7 +171,7 @@ class ContrastTests(unittest.TestCase):
         assert mixed_nested is not None
         self.assertAlmostEqual(mixed_nested.r, 188, delta=2)
         self.assertEqual(parse_color("currentcolor", current_color=BLACK), BLACK)
-        self.assertIsNone(parse_color("color-mix(in lab, #000, #fff)"))
+        self.assertIsNone(parse_color("color-mix(in unknown-space, #000, #fff)"))
 
         # Oklab color-mix interpolation
         oklab_mid = parse_color("color-mix(in oklab, #000000, #ffffff)")
@@ -241,6 +241,46 @@ class ContrastTests(unittest.TestCase):
             BLACK,
         )
         self.assertIsNone(parse_color("light-dark(#000000)"))
+
+    def test_css4_prophoto_rec2020_polar_color_mix_and_math_lengths(self) -> None:
+        self.assertEqual(parse_color("color(prophoto-rgb 1 1 1)"), WHITE)
+        self.assertEqual(parse_color("color(rec2020 0 0 0)"), BLACK)
+        rec_red = parse_color("color(rec2020 1 0 0)")
+        assert rec_red is not None
+        self.assertGreaterEqual(rec_red.r, 250)
+
+        # CSS Color 5 polar and Lab color-mix spaces
+        lab_mid = parse_color("color-mix(in lab, #000000, #ffffff)")
+        assert lab_mid is not None
+        self.assertGreater(lab_mid.r, 100)
+        self.assertLess(lab_mid.r, 140)
+
+        hsl_mix = parse_color("color-mix(in hsl, #ff0000, #0000ff)")
+        assert hsl_mix is not None
+        self.assertEqual(hsl_mix, RGBA(255, 0, 255, 1.0))
+
+        hsl_longer = parse_color("color-mix(in hsl longer hue, #ff0000, #0000ff)")
+        assert hsl_longer is not None
+        self.assertEqual(hsl_longer, RGBA(0, 255, 0, 1.0))
+
+        oklch_mix = parse_color("color-mix(in oklch, #ff0000, #ffffff)")
+        assert oklch_mix is not None
+        self.assertGreater(oklch_mix.r, 240)
+        lch_mix = parse_color("color-mix(in lch, #000000, #ffffff)")
+        assert lch_mix is not None
+        hwb_mix = parse_color("color-mix(in hwb, #ff0000, #ffffff)")
+        assert hwb_mix is not None
+
+        # Physical units & CSS math functions (calc *, /, nested parens, min/max/clamp)
+        self.assertAlmostEqual(parse_css_length_px("1in") or 0.0, 96.0)
+        self.assertAlmostEqual(parse_css_length_px("1.5pc") or 0.0, 24.0)
+        self.assertAlmostEqual(parse_css_length_px("calc(1.5rem * 2 - 4px)") or 0.0, 44.0)
+        self.assertAlmostEqual(parse_css_length_px("calc((16px + 8px) / 2)") or 0.0, 12.0)
+        self.assertAlmostEqual(parse_css_length_px("min(24px, 2rem)") or 0.0, 24.0)
+        self.assertAlmostEqual(parse_css_length_px("max(1rem, 26px)") or 0.0, 26.0)
+        self.assertAlmostEqual(parse_css_length_px("clamp(12px, 1.5rem, 32px)") or 0.0, 24.0)
+        self.assertIsNone(parse_css_length_px("calc(24px / 0)"))
+        self.assertIsNone(parse_css_length_px("calc(2 + 2)"))
 
 
 if __name__ == "__main__":

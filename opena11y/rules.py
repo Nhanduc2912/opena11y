@@ -1266,8 +1266,9 @@ _ATTR_SEL_RE = re.compile(
 _STATIC_PSEUDO_CLASSES = frozenset({
     "root", "disabled", "enabled", "checked", "empty",
     "first-child", "last-child", "only-child",
+    "first-of-type", "last-of-type", "only-of-type",
 })
-_FUNC_PSEUDO_RE = re.compile(r"^:(not|is|where|nth-child)\(", re.IGNORECASE)
+_FUNC_PSEUDO_RE = re.compile(r"^:(not|is|where|nth-child|nth-last-child|nth-of-type|has)\(", re.IGNORECASE)
 _SIMPLE_PSEUDO_RE = re.compile(r"^:([a-zA-Z0-9_-]+)")
 _NTH_EXPR_RE = re.compile(r"^(?:([+-]?\d*)n)?\s*([+-]?\s*\d+)?$", re.IGNORECASE)
 
@@ -1386,14 +1387,7 @@ def _element_siblings(node: HtmlNode) -> list[HtmlNode]:
     return [c for c in node.parent.children if not c.tag.startswith("#")]
 
 
-def _matches_nth_child(node: HtmlNode, expr: str) -> bool:
-    if node.parent is None or node.parent.tag.startswith("#"):
-        return False
-    siblings = _element_siblings(node)
-    try:
-        pos = siblings.index(node) + 1
-    except ValueError:
-        return False
+def _matches_nth_expr(pos: int, expr: str) -> bool:
     cleaned = expr.strip().lower()
     if cleaned == "odd":
         return pos % 2 == 1
@@ -1424,6 +1418,20 @@ def _matches_nth_child(node: HtmlNode, expr: str) -> bool:
     return diff % step == 0 and (diff // step) >= 0
 
 
+def _matches_nth_pseudo(node: HtmlNode, pseudo_name: str, expr: str) -> bool:
+    if node.parent is None or node.parent.tag.startswith("#"):
+        return False
+    siblings = _element_siblings(node)
+    if pseudo_name == "nth-of-type":
+        siblings = [s for s in siblings if s.tag == node.tag]
+    try:
+        idx = siblings.index(node)
+    except ValueError:
+        return False
+    pos = (len(siblings) - idx) if pseudo_name == "nth-last-child" else (idx + 1)
+    return _matches_nth_expr(pos, expr)
+
+
 def _matches_simple_pseudo(node: HtmlNode, pseudo: str) -> bool | None:
     p = pseudo.lower()
     if p == "root":
@@ -1436,18 +1444,84 @@ def _matches_simple_pseudo(node: HtmlNode, pseudo: str) -> bool | None:
         return node.tag in {"input", "option"} and (node.has_attr("checked") or node.has_attr("selected"))
     if p == "empty":
         return not node.children and not node.text_parts
-    if p in {"first-child", "last-child", "only-child"}:
+    if p in {"first-child", "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type"}:
         if node.parent is None or node.parent.tag.startswith("#"):
             return False
         siblings = _element_siblings(node)
+        if p.endswith("-of-type"):
+            siblings = [s for s in siblings if s.tag == node.tag]
         if not siblings:
             return False
-        if p == "first-child":
+        if p.startswith("first-"):
             return siblings[0] is node
-        if p == "last-child":
+        if p.startswith("last-"):
             return siblings[-1] is node
         return len(siblings) == 1 and siblings[0] is node
     return None
+
+
+def _parse_selector_chain(selector: str) -> tuple[list[str], list[str]] | None:
+    tokens = _tokenize_complex_selector(selector)
+    if not tokens:
+        return None
+    compounds: list[str] = []
+    combinators: list[str] = []
+    expect_comb = False
+    for tok in tokens:
+        if tok in {">", "+", "~"}:
+            if not expect_comb:
+                return None
+            combinators.append(tok)
+            expect_comb = False
+        else:
+            if expect_comb:
+                combinators.append(" ")
+            compounds.append(tok)
+            expect_comb = True
+    if len(compounds) != len(combinators) + 1:
+        return None
+    return compounds, combinators
+
+
+def _matches_has_branch(anchor: HtmlNode, branch: str) -> bool:
+    stripped = branch.strip()
+    if not stripped:
+        return False
+    lead_comb = " "
+    if stripped[0] in {">", "+", "~"}:
+        lead_comb = stripped[0]
+        stripped = stripped[1:].strip()
+    parsed = _parse_selector_chain(stripped)
+    if parsed is None:
+        return False
+    compounds, combinators = parsed
+
+    def _candidates(curr: HtmlNode, comb: str) -> list[HtmlNode]:
+        if comb == ">":
+            return [c for c in curr.children if not c.tag.startswith("#")]
+        if comb == " ":
+            return [d for d in curr.walk() if d is not curr and not d.tag.startswith("#")]
+        siblings = _element_siblings(curr)
+        try:
+            pos = siblings.index(curr)
+        except ValueError:
+            return []
+        if comb == "+":
+            return [siblings[pos + 1]] if pos + 1 < len(siblings) else []
+        if comb == "~":
+            return siblings[pos + 1 :]
+        return []
+
+    def _match_forward(curr: HtmlNode, comb: str, idx: int) -> bool:
+        for cand in _candidates(curr, comb):
+            if _matches_compound_selector(cand, compounds[idx]) is not None:
+                if idx == len(compounds) - 1:
+                    return True
+                if _match_forward(cand, combinators[idx], idx + 1):
+                    return True
+        return False
+
+    return _match_forward(anchor, lead_comb, 0)
 
 
 def _matches_compound_selector(node: HtmlNode, compound: str) -> tuple[int, int, int] | None:
@@ -1501,8 +1575,8 @@ def _matches_compound_selector(node: HtmlNode, compound: str) -> tuple[int, int,
                 if close_paren == -1:
                     return None
                 inner = rest[open_paren + 1 : close_paren].strip()
-                if pseudo_name == "nth-child":
-                    if not _matches_nth_child(node, inner):
+                if pseudo_name in {"nth-child", "nth-last-child", "nth-of-type"}:
+                    if not _matches_nth_pseudo(node, pseudo_name, inner):
                         return None
                     class_attr_count += 1
                     rest = rest[close_paren + 1 :]
@@ -1510,6 +1584,21 @@ def _matches_compound_selector(node: HtmlNode, compound: str) -> tuple[int, int,
                 branches = _split_selector_list_commas(inner)
                 if not branches:
                     return None
+                if pseudo_name == "has":
+                    has_specs = []
+                    for br in branches:
+                        if _matches_has_branch(node, br):
+                            sp = _estimate_selector_specificity(br.lstrip(">+~ "))
+                            if sp is not None:
+                                has_specs.append(sp)
+                    if not has_specs:
+                        return None
+                    max_sp = max(has_specs)
+                    id_count += max_sp[0]
+                    class_attr_count += max_sp[1]
+                    tag_count += max_sp[2]
+                    rest = rest[close_paren + 1 :]
+                    continue
                 branch_specs = [_match_selector_specificity(node, br) for br in branches]
                 if pseudo_name == "not":
                     if any(sp is not None for sp in branch_specs):
@@ -1596,11 +1685,15 @@ def _estimate_selector_specificity(selector: str) -> tuple[int, int, int] | None
                     close_paren = _read_selector_paren(rest, func_m.end() - 1)
                     if close_paren == -1:
                         return None
-                    if func_m.group(1).lower() == "nth-child":
+                    pseudo_l = func_m.group(1).lower()
+                    if pseudo_l in {"nth-child", "nth-last-child", "nth-of-type"}:
                         total[1] += 1
-                    elif func_m.group(1).lower() != "where":
+                    elif pseudo_l != "where":
                         inner = rest[func_m.end() : close_paren]
-                        sub_specs = [_estimate_selector_specificity(b) for b in _split_selector_list_commas(inner)]
+                        sub_specs = [
+                            _estimate_selector_specificity(b.lstrip(">+~ ") if pseudo_l == "has" else b)
+                            for b in _split_selector_list_commas(inner)
+                        ]
                         valid = [s for s in sub_specs if s is not None]
                         if valid:
                             mx = max(valid)
@@ -1850,6 +1943,7 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
         inherited_vars: dict[str, str],
         inherited_opacity: float,
         parent_font_px: float,
+        inherited_visible: bool = True,
     ) -> None:
         if node.tag in {"head", "script", "style", "noscript", "template", "svg"} or _is_hidden_node(node):
             return
@@ -1858,6 +1952,17 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
         local_vars = extract_css_variables(raw_decls)
         node_vars = {**inherited_vars, **local_vars} if local_vars else inherited_vars
         decls = resolve_declarations_vars(raw_decls, node_vars)
+        if _clean_css_val(decls.get("display", "")) == "none":
+            return
+
+        visible = inherited_visible
+        if "visibility" in decls:
+            vis_val = _clean_css_val(decls["visibility"])
+            if vis_val in {"hidden", "collapse"}:
+                visible = False
+            elif vis_val == "visible":
+                visible = True
+
         fg = inherited_fg
         bg = inherited_bg
         explicit = has_explicit_color
@@ -1901,7 +2006,7 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
             if parse_font_size_px(merged_font["font-size"], rem_px=root_font_px, em_px=parent_font_px) is not None:
                 merged_font["font-size"] = f"{node_font_px:g}px"
 
-        if explicit and node.text_parts and not node.tag.startswith("#"):
+        if visible and explicit and node.text_parts and not node.tag.startswith("#"):
             effective_fg = RGBA(fg.r, fg.g, fg.b, fg.a * opacity) if opacity < 1.0 else fg
             large = is_large_text(node.tag, merged_font, rem_px=root_font_px, em_px=node_font_px)
             ratio = contrast_ratio(effective_fg, bg)
@@ -1917,9 +2022,9 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
                 ))
 
         for child in node.children:
-            visit(child, fg, bg, merged_font, explicit, node_vars, opacity, node_font_px)
+            visit(child, fg, bg, merged_font, explicit, node_vars, opacity, node_font_px, visible)
 
-    visit(root, BLACK, WHITE, {}, False, root_vars, 1.0, root_font_px)
+    visit(root, BLACK, WHITE, {}, False, root_vars, 1.0, root_font_px, True)
     return issues
 
 
@@ -1958,8 +2063,14 @@ def _is_visually_hidden_style(node: HtmlNode, decls: dict[str, str], eff_w: floa
 def check_target_size(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     sheet_rules = _collect_stylesheet_rules(root, file_path)
     issues: list[Issue] = []
+    hidden_subtrees: set[int] = set()
 
     for node, decls, _, root_font_px, node_font_px in _walk_nodes_with_context(root, sheet_rules):
+        if (node.parent is not None and id(node.parent) in hidden_subtrees) or _clean_css_val(decls.get("display", "")) == "none":
+            hidden_subtrees.add(id(node))
+            continue
+        if _clean_css_val(decls.get("visibility", "")) in {"hidden", "collapse"}:
+            continue
         if _is_hidden_node(node) or not _is_interactive_target(node):
             continue
         raw_w = parse_css_length_px(decls["width"], rem_px=root_font_px, em_px=node_font_px) if "width" in decls else None

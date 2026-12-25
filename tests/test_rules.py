@@ -791,6 +791,47 @@ class RuleEngineTests(unittest.TestCase):
         </html>"""
         self.assertEqual(self._rule_ids(good_html), [])
 
+    def test_css_level4_has_type_pseudos_and_css_hidden_skip(self) -> None:
+        html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Level 4 Selectors &amp; Hidden</title>
+          <style>
+            .card:has(> .warn) p:first-of-type { color: #aaaaaa; background-color: #ffffff; }
+            .card:has(> .warn) p:nth-last-child(1) { color: #111111; background-color: #ffffff; }
+            .hidden-box { display: none; color: #cccccc; background-color: #ffffff; }
+            .hidden-btn { display: none; width: 10px; height: 10px; }
+            .vis-hidden { visibility: hidden; color: #cccccc; background-color: #ffffff; }
+            .vis-show { visibility: visible; color: #bbbbbb; background-color: #ffffff; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <div class="card">
+              <span class="warn">Warning</span>
+              <p>First p in card fails contrast</p>
+              <p>Last p in card passes contrast</p>
+            </div>
+            <div class="hidden-box">
+              <p>Not rendered so skipped</p>
+              <button type="button" class="hidden-btn">x</button>
+            </div>
+            <div class="vis-hidden">
+              Hidden text skipped
+              <span class="vis-show">Overridden visible text fails contrast</span>
+            </div>
+          </main>
+        </body>
+        </html>"""
+        issues = run_rules(parse_html(html), "test.html", html)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in issues],
+            [
+                ("color-contrast", 18),
+                ("color-contrast", 27),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

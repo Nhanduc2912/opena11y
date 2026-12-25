@@ -163,7 +163,7 @@ CSS_NAMED_COLORS: dict[str, tuple[int, int, int, float]] = {
 _HEX_RE = re.compile(r"^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 _FUNC_RE = re.compile(r"^(rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*([^)]+)\s*\)$", re.IGNORECASE)
 _STYLE_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_LENGTH_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*(px|pt|rem|em)?$", re.IGNORECASE)
+_LENGTH_RE = re.compile(r"^([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))\s*(px|pt|pc|in|cm|mm|q|rem|em)?$", re.IGNORECASE)
 _IMPORTANT_RE = re.compile(r"\s*!important\s*$", re.IGNORECASE)
 _CSS_IMPORT_RE = re.compile(
     r"@import\s+(?:url\(\s*)?(['\"])([^'\"]+)\1\s*\)?\s*[^;]*;",
@@ -476,6 +476,98 @@ def _parse_color_mix_component(
     return color, pct
 
 
+def _rgb_to_hsl(r: int, g: int, b: int) -> tuple[float, float, float, bool]:
+    """Convert 8-bit sRGB channels to (h_deg, s_pct, l_pct, is_achromatic)."""
+    r_, g_, b_ = r / 255.0, g / 255.0, b / 255.0
+    mx = max(r_, g_, b_)
+    mn = min(r_, g_, b_)
+    l_val = (mx + mn) * 0.5
+    if mx == mn:
+        return 0.0, 0.0, l_val * 100.0, True
+    d = mx - mn
+    s = d / (2.0 - mx - mn) if l_val > 0.5 else d / (mx + mn)
+    if mx == r_:
+        h = ((g_ - b_) / d + (6.0 if g_ < b_ else 0.0)) * 60.0
+    elif mx == g_:
+        h = ((b_ - r_) / d + 2.0) * 60.0
+    else:
+        h = ((r_ - g_) / d + 4.0) * 60.0
+    return h % 360.0, s * 100.0, l_val * 100.0, False
+
+
+def _xyz_d65_to_d50(x: float, y: float, z: float) -> tuple[float, float, float]:
+    """Bradford chromatic adaptation from D65 to D50."""
+    return (
+        1.0479298208405488 * x + 0.022946793341019088 * y - 0.05019222954313557 * z,
+        0.029627815688159344 * x + 0.990434484573249 * y - 0.01707382502938514 * z,
+        -0.009243058152591178 * x + 0.015055144896577895 * y + 0.7518742899580008 * z,
+    )
+
+
+def _rgb_to_lab(r: int, g: int, b: int) -> tuple[float, float, float]:
+    """Convert 8-bit sRGB channels to CIE Lab (D50, L in [0, 100])."""
+    r_lin = _linearize_channel(r)
+    g_lin = _linearize_channel(g)
+    b_lin = _linearize_channel(b)
+
+    x65 = 0.41239079926595934 * r_lin + 0.357584339383878 * g_lin + 0.1804807884018343 * b_lin
+    y65 = 0.21263900587151027 * r_lin + 0.715168678767756 * g_lin + 0.07219231536073371 * b_lin
+    z65 = 0.01933081871559182 * r_lin + 0.11919477979462598 * g_lin + 0.9505321522496607 * b_lin
+
+    x50, y50, z50 = _xyz_d65_to_d50(x65, y65, z65)
+    xr = x50 / 0.9642956764295677
+    yr = y50 / 1.0
+    zr = z50 / 0.8251046025104602
+
+    kappa = 24389.0 / 27.0
+    epsilon = 216.0 / 24389.0
+
+    def _f(t: float) -> float:
+        return t ** (1.0 / 3.0) if t > epsilon else (kappa * t + 16.0) / 116.0
+
+    fx, fy, fz = _f(xr), _f(yr), _f(zr)
+    return 116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)
+
+
+def _interpolate_hue(
+    h1: float,
+    h2: float,
+    w1: float,
+    w2: float,
+    method: str,
+    achromatic1: bool,
+    achromatic2: bool,
+) -> float:
+    """Interpolate hue angles according to CSS Color 4 hue interpolation rules."""
+    if achromatic1 and achromatic2:
+        return 0.0
+    if achromatic1:
+        return h2 % 360.0
+    if achromatic2:
+        return h1 % 360.0
+
+    a1 = h1 % 360.0
+    a2 = h2 % 360.0
+    diff = a2 - a1
+    if method == "shorter":
+        if diff > 180.0:
+            a1 += 360.0
+        elif diff < -180.0:
+            a2 += 360.0
+    elif method == "longer":
+        if 0.0 < diff < 180.0:
+            a1 += 360.0
+        elif -180.0 < diff <= 0.0:
+            a2 += 360.0
+    elif method == "increasing":
+        if a2 < a1:
+            a2 += 360.0
+    elif method == "decreasing":
+        if a1 < a2:
+            a1 += 360.0
+    return (a1 * w1 + a2 * w2) % 360.0
+
+
 def _rgb_to_oklab(r: int, g: int, b: int) -> tuple[float, float, float]:
     """Convert 8-bit sRGB channels to Oklab (L in [0, 1], a, b)."""
     r_lin = _linearize_channel(r)
@@ -497,7 +589,7 @@ def _rgb_to_oklab(r: int, g: int, b: int) -> tuple[float, float, float]:
 
 
 def _parse_color_mix(text: str, current_color: RGBA | None = None) -> RGBA | None:
-    """Parse CSS Color 5 color-mix(in srgb|srgb-linear|oklab, c1 [p1%], c2 [p2%])."""
+    """Parse CSS Color 5 color-mix(in <space> [<hue> hue], c1 [p1%], c2 [p2%])."""
     lower = text.lower()
     if not lower.startswith("color-mix(") or _find_matching_paren(text, 9) != len(text) - 1:
         return None
@@ -507,10 +599,24 @@ def _parse_color_mix(text: str, current_color: RGBA | None = None) -> RGBA | Non
         return None
 
     method_tokens = args[0].lower().split()
-    if len(method_tokens) != 2 or method_tokens[0] != "in":
+    if len(method_tokens) < 2 or method_tokens[0] != "in":
         return None
     color_space = method_tokens[1]
-    if color_space not in {"srgb", "srgb-linear", "oklab"}:
+    hue_method = "shorter"
+    polar_spaces = {"hsl", "hwb", "lch", "oklch"}
+    rect_spaces = {"srgb", "srgb-linear", "lab", "oklab"}
+
+    if color_space in rect_spaces:
+        if len(method_tokens) != 2:
+            return None
+    elif color_space in polar_spaces:
+        if len(method_tokens) == 4 and method_tokens[3] == "hue" and method_tokens[2] in {
+            "shorter", "longer", "increasing", "decreasing"
+        }:
+            hue_method = method_tokens[2]
+        elif len(method_tokens) != 2:
+            return None
+    else:
         return None
 
     comp1 = _parse_color_mix_component(args[1], current_color=current_color)
@@ -538,12 +644,58 @@ def _parse_color_mix(text: str, current_color: RGBA | None = None) -> RGBA | Non
     a_interp = c1.a * w1 + c2.a * w2
     if a_interp <= 0.0:
         return RGBA(0, 0, 0, 0.0)
+    out_alpha = _clamp_alpha(a_interp * alpha_mult)
 
     if color_space == "srgb":
         r = (c1.r * c1.a * w1 + c2.r * c2.a * w2) / a_interp
         g = (c1.g * c1.a * w1 + c2.g * c2.a * w2) / a_interp
         b = (c1.b * c1.a * w1 + c2.b * c2.a * w2) / a_interp
-        return RGBA(_clamp_byte(r), _clamp_byte(g), _clamp_byte(b), _clamp_alpha(a_interp * alpha_mult))
+        return RGBA(_clamp_byte(r), _clamp_byte(g), _clamp_byte(b), out_alpha)
+
+    if color_space == "hsl":
+        h1, s1, l1, ach1 = _rgb_to_hsl(c1.r, c1.g, c1.b)
+        h2, s2, l2, ach2 = _rgb_to_hsl(c2.r, c2.g, c2.b)
+        h_mix = _interpolate_hue(h1, h2, w1, w2, hue_method, ach1, ach2)
+        s_mix = (s1 * c1.a * w1 + s2 * c2.a * w2) / a_interp
+        l_mix = (l1 * c1.a * w1 + l2 * c2.a * w2) / a_interp
+        r, g, b = _hsl_to_rgb(h_mix, s_mix, l_mix)
+        return RGBA(r, g, b, out_alpha)
+
+    if color_space == "hwb":
+        h1, s1, l1, ach1 = _rgb_to_hsl(c1.r, c1.g, c1.b)
+        h2, s2, l2, ach2 = _rgb_to_hsl(c2.r, c2.g, c2.b)
+        w1_hw = min(c1.r, c1.g, c1.b) / 255.0 * 100.0
+        b1_hw = (1.0 - max(c1.r, c1.g, c1.b) / 255.0) * 100.0
+        w2_hw = min(c2.r, c2.g, c2.b) / 255.0 * 100.0
+        b2_hw = (1.0 - max(c2.r, c2.g, c2.b) / 255.0) * 100.0
+        h_mix = _interpolate_hue(h1, h2, w1, w2, hue_method, ach1 or (w1_hw + b1_hw >= 100.0), ach2 or (w2_hw + b2_hw >= 100.0))
+        w_mix = (w1_hw * c1.a * w1 + w2_hw * c2.a * w2) / a_interp
+        b_mix = (b1_hw * c1.a * w1 + b2_hw * c2.a * w2) / a_interp
+        r, g, b = _hwb_to_rgb(h_mix, w_mix, b_mix)
+        return RGBA(r, g, b, out_alpha)
+
+    if color_space == "lab":
+        l1, a1, b1 = _rgb_to_lab(c1.r, c1.g, c1.b)
+        l2, a2, b2 = _rgb_to_lab(c2.r, c2.g, c2.b)
+        l_mix = (l1 * c1.a * w1 + l2 * c2.a * w2) / a_interp
+        a_mix = (a1 * c1.a * w1 + a2 * c2.a * w2) / a_interp
+        b_mix = (b1 * c1.a * w1 + b2 * c2.a * w2) / a_interp
+        r, g, b = _lab_to_rgb(l_mix, a_mix, b_mix)
+        return RGBA(r, g, b, out_alpha)
+
+    if color_space == "lch":
+        l1, a1, b1 = _rgb_to_lab(c1.r, c1.g, c1.b)
+        l2, a2, b2 = _rgb_to_lab(c2.r, c2.g, c2.b)
+        ch1 = math.hypot(a1, b1)
+        ch2 = math.hypot(a2, b2)
+        h1 = math.degrees(math.atan2(b1, a1)) % 360.0
+        h2 = math.degrees(math.atan2(b2, a2)) % 360.0
+        h_mix = _interpolate_hue(h1, h2, w1, w2, hue_method, ch1 < 1e-4, ch2 < 1e-4)
+        l_mix = (l1 * c1.a * w1 + l2 * c2.a * w2) / a_interp
+        ch_mix = (ch1 * c1.a * w1 + ch2 * c2.a * w2) / a_interp
+        hue_rad = math.radians(h_mix)
+        r, g, b = _lab_to_rgb(l_mix, ch_mix * math.cos(hue_rad), ch_mix * math.sin(hue_rad))
+        return RGBA(r, g, b, out_alpha)
 
     if color_space == "oklab":
         l1, a1, b1 = _rgb_to_oklab(c1.r, c1.g, c1.b)
@@ -552,7 +704,21 @@ def _parse_color_mix(text: str, current_color: RGBA | None = None) -> RGBA | Non
         a_mix = (a1 * c1.a * w1 + a2 * c2.a * w2) / a_interp
         b_mix = (b1 * c1.a * w1 + b2 * c2.a * w2) / a_interp
         r, g, b = _oklab_to_rgb(l_mix, a_mix, b_mix)
-        return RGBA(r, g, b, _clamp_alpha(a_interp * alpha_mult))
+        return RGBA(r, g, b, out_alpha)
+
+    if color_space == "oklch":
+        l1, a1, b1 = _rgb_to_oklab(c1.r, c1.g, c1.b)
+        l2, a2, b2 = _rgb_to_oklab(c2.r, c2.g, c2.b)
+        ch1 = math.hypot(a1, b1)
+        ch2 = math.hypot(a2, b2)
+        h1 = math.degrees(math.atan2(b1, a1)) % 360.0
+        h2 = math.degrees(math.atan2(b2, a2)) % 360.0
+        h_mix = _interpolate_hue(h1, h2, w1, w2, hue_method, ch1 < 1e-6, ch2 < 1e-6)
+        l_mix = (l1 * c1.a * w1 + l2 * c2.a * w2) / a_interp
+        ch_mix = (ch1 * c1.a * w1 + ch2 * c2.a * w2) / a_interp
+        hue_rad = math.radians(h_mix)
+        r, g, b = _oklab_to_rgb(l_mix, ch_mix * math.cos(hue_rad), ch_mix * math.sin(hue_rad))
+        return RGBA(r, g, b, out_alpha)
 
     r_lin = (_linearize_channel(c1.r) * c1.a * w1 + _linearize_channel(c2.r) * c2.a * w2) / a_interp
     g_lin = (_linearize_channel(c1.g) * c1.a * w1 + _linearize_channel(c2.g) * c2.a * w2) / a_interp
@@ -561,7 +727,7 @@ def _parse_color_mix(text: str, current_color: RGBA | None = None) -> RGBA | Non
         _srgb_gamma_encode(r_lin),
         _srgb_gamma_encode(g_lin),
         _srgb_gamma_encode(b_lin),
-        _clamp_alpha(a_interp * alpha_mult),
+        out_alpha,
     )
 
 
@@ -609,6 +775,33 @@ def _parse_color_function(text: str) -> RGBA | None:
         x65 = 0.5766690429101305 * r_lin + 0.1855582379065463 * g_lin + 0.1882286462349947 * b_lin
         y65 = 0.29734497525053605 * r_lin + 0.6273635662554661 * g_lin + 0.07529145849399788 * b_lin
         z65 = 0.02703136138641234 * r_lin + 0.07068885253582723 * g_lin + 0.9913375368376388 * b_lin
+        r, g, b = _xyz_d65_to_rgb(x65, y65, z65)
+        return RGBA(r, g, b, alpha)
+    if space == "prophoto-rgb":
+        def _prophoto_lin(v: float) -> float:
+            av = abs(v)
+            if av < (16.0 / 512.0):
+                return v / 16.0
+            return math.copysign(av ** 1.8, v)
+        r_lin, g_lin, b_lin = _prophoto_lin(c1), _prophoto_lin(c2), _prophoto_lin(c3)
+        x50 = 0.7977604896723027 * r_lin + 0.13518583717574031 * g_lin + 0.0313493495815248 * b_lin
+        y50 = 0.2880711282292934 * r_lin + 0.7118432178101014 * g_lin + 0.00008565396060525902 * b_lin
+        z50 = 0.8251046025104602 * b_lin
+        x65, y65, z65 = _xyz_d50_to_d65(x50, y50, z50)
+        r, g, b = _xyz_d65_to_rgb(x65, y65, z65)
+        return RGBA(r, g, b, alpha)
+    if space == "rec2020":
+        rec_alpha = 1.09929682680944
+        rec_beta = 0.018053968510807
+        def _rec2020_lin(v: float) -> float:
+            av = abs(v)
+            if av < rec_beta * 4.5:
+                return v / 4.5
+            return math.copysign(((av + rec_alpha - 1.0) / rec_alpha) ** (1.0 / 0.45), v)
+        r_lin, g_lin, b_lin = _rec2020_lin(c1), _rec2020_lin(c2), _rec2020_lin(c3)
+        x65 = 0.6369580483012914 * r_lin + 0.14461690358620832 * g_lin + 0.1688809751641721 * b_lin
+        y65 = 0.2627002120112671 * r_lin + 0.6779980715188708 * g_lin + 0.05930171646986196 * b_lin
+        z65 = 0.028072693049087428 * g_lin + 1.060985057710791 * b_lin
         r, g, b = _xyz_d65_to_rgb(x65, y65, z65)
         return RGBA(r, g, b, alpha)
     if space in {"xyz", "xyz-d65"}:
@@ -1170,46 +1363,196 @@ def strip_important(value: str) -> str:
     return _IMPORTANT_RE.sub("", value.strip()).strip()
 
 
+def _unit_length_to_px(val: float, unit: str, rem_px: float, em_px: float) -> float | None:
+    u = unit.lower()
+    if u == "px":
+        return val
+    if u == "pt":
+        return val * (96.0 / 72.0)
+    if u == "pc":
+        return val * 16.0
+    if u == "in":
+        return val * 96.0
+    if u == "cm":
+        return val * (96.0 / 2.54)
+    if u == "mm":
+        return val * (96.0 / 25.4)
+    if u == "q":
+        return val * (96.0 / 101.6)
+    if u == "rem":
+        return val * rem_px
+    if u == "em":
+        return val * em_px
+    return None
+
+
+def _eval_css_math_length(expr: str, rem_px: float, em_px: float) -> tuple[float, bool] | None:
+    """Evaluate CSS math expression returning (value, is_length) or None."""
+    n = len(expr)
+    pos = 0
+
+    def _skip_ws() -> None:
+        nonlocal pos
+        while pos < n and expr[pos].isspace():
+            pos += 1
+
+    def _parse_expr() -> tuple[float, bool] | None:
+        nonlocal pos
+        left = _parse_term()
+        if left is None:
+            return None
+        while True:
+            _skip_ws()
+            if pos >= n or expr[pos] not in "+-":
+                break
+            op = expr[pos]
+            pos += 1
+            right = _parse_term()
+            if right is None:
+                return None
+            l_val, l_is_len = left
+            r_val, r_is_len = right
+            if l_is_len != r_is_len:
+                if l_is_len and r_val == 0.0:
+                    r_is_len = True
+                elif r_is_len and l_val == 0.0:
+                    l_is_len = True
+                else:
+                    return None
+            left = (l_val + r_val if op == "+" else l_val - r_val, l_is_len)
+        return left
+
+    def _parse_term() -> tuple[float, bool] | None:
+        nonlocal pos
+        left = _parse_factor()
+        if left is None:
+            return None
+        while True:
+            _skip_ws()
+            if pos >= n or expr[pos] not in "*/":
+                break
+            op = expr[pos]
+            pos += 1
+            right = _parse_factor()
+            if right is None:
+                return None
+            l_val, l_is_len = left
+            r_val, r_is_len = right
+            if op == "*":
+                if l_is_len and r_is_len:
+                    return None
+                left = (l_val * r_val, l_is_len or r_is_len)
+            else:
+                if r_is_len or r_val == 0.0:
+                    return None
+                left = (l_val / r_val, l_is_len)
+        return left
+
+    def _parse_factor() -> tuple[float, bool] | None:
+        nonlocal pos
+        _skip_ws()
+        if pos >= n:
+            return None
+        sign = 1.0
+        if expr[pos] in "+-":
+            if expr[pos] == "-":
+                sign = -1.0
+            pos += 1
+            _skip_ws()
+            if pos >= n:
+                return None
+
+        if expr[pos] == "(":
+            close_idx = _find_matching_paren(expr, pos)
+            if close_idx == -1:
+                return None
+            inner = expr[pos + 1 : close_idx]
+            pos = close_idx + 1
+            res = _parse_math_sub(inner)
+            if res is None:
+                return None
+            return (sign * res[0], res[1])
+
+        fn_m = re.match(r"^(calc|min|max|clamp)\(", expr[pos:], re.IGNORECASE)
+        if fn_m:
+            fn_name = fn_m.group(1).lower()
+            open_idx = pos + len(fn_name)
+            close_idx = _find_matching_paren(expr, open_idx)
+            if close_idx == -1:
+                return None
+            inner = expr[open_idx + 1 : close_idx]
+            pos = close_idx + 1
+            if fn_name == "calc":
+                res = _parse_math_sub(inner)
+                return (sign * res[0], res[1]) if res is not None else None
+            raw_args = _split_top_level_commas(inner)
+            if not raw_args or any(not a for a in raw_args):
+                return None
+            eval_args: list[tuple[float, bool]] = []
+            for arg in raw_args:
+                res = _parse_math_sub(arg)
+                if res is None:
+                    return None
+                eval_args.append(res)
+            has_len = any(is_l for _, is_l in eval_args)
+            if has_len and any((not is_l and v != 0.0) for v, is_l in eval_args):
+                return None
+            vals = [v for v, _ in eval_args]
+            if fn_name == "min":
+                chosen = min(vals)
+            elif fn_name == "max":
+                chosen = max(vals)
+            else:
+                if len(vals) != 3:
+                    return None
+                chosen = max(vals[0], min(vals[1], vals[2]))
+            return (sign * chosen, has_len)
+
+        tok_m = re.match(r"^([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(px|pt|pc|in|cm|mm|q|rem|em)?(?![a-zA-Z0-9_%])", expr[pos:], re.IGNORECASE)
+        if not tok_m:
+            return None
+        pos += tok_m.end()
+        num = sign * float(tok_m.group(1))
+        unit = tok_m.group(2)
+        if unit:
+            px = _unit_length_to_px(num, unit, rem_px, em_px)
+            return (px, True) if px is not None else None
+        return (num, False)
+
+    def _parse_math_sub(sub: str) -> tuple[float, bool] | None:
+        return _eval_css_math_length(sub, rem_px, em_px)
+
+    result = _parse_expr()
+    _skip_ws()
+    if result is None or pos != n:
+        return None
+    return result
+
+
 def parse_css_length_px(
     value: str,
     *,
     rem_px: float = 16.0,
     em_px: float = 16.0,
 ) -> float | None:
-    """Convert a CSS length value (px, pt, rem, em, or simple calc()) into CSS pixels."""
+    """Convert a CSS length value (px, pt, pc, in, cm, mm, q, rem, em, calc/min/max/clamp) into CSS pixels."""
     cleaned = _IMPORTANT_RE.sub("", value.strip()).strip()
-    if cleaned.lower().startswith("calc(") and cleaned.endswith(")"):
-        expr = cleaned[5:-1].strip()
-        tokens = expr.split()
-        if not tokens:
+    lower = cleaned.lower()
+    if lower.startswith(("calc(", "min(", "max(", "clamp(")):
+        evaluated = _eval_css_math_length(cleaned, rem_px, em_px)
+        if evaluated is None:
             return None
-        total = parse_css_length_px(tokens[0], rem_px=rem_px, em_px=em_px)
-        if total is None:
-            return None
-        idx = 1
-        while idx + 1 < len(tokens):
-            op = tokens[idx]
-            rhs = parse_css_length_px(tokens[idx + 1], rem_px=rem_px, em_px=em_px)
-            if op not in {"+", "-"} or rhs is None:
-                return None
-            total = total + rhs if op == "+" else total - rhs
-            idx += 2
-        return total if idx == len(tokens) else None
+        val, is_len = evaluated
+        if is_len or val == 0.0:
+            return val
+        return None
 
     match = _LENGTH_RE.match(cleaned)
     if not match:
         return None
     val = float(match.group(1))
-    unit = (match.group(2) or "px").lower()
-    if unit == "px":
-        return val
-    if unit == "pt":
-        return val * (96.0 / 72.0)
-    if unit == "rem":
-        return val * rem_px
-    if unit == "em":
-        return val * em_px
-    return None
+    unit = match.group(2) or "px"
+    return _unit_length_to_px(val, unit, rem_px, em_px)
 
 
 def parse_font_size_px(
