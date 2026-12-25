@@ -731,7 +731,7 @@ class RuleEngineTests(unittest.TestCase):
         from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
 
         self.assertEqual(set(RULES_REGISTRY.keys()), set(ALL_RULE_CHECKS.keys()))
-        self.assertEqual(len(RULES_REGISTRY), 53)
+        self.assertGreaterEqual(len(RULES_REGISTRY), 53)
 
         bad_html = """<!DOCTYPE html>
         <html lang="en">
@@ -831,6 +831,79 @@ class RuleEngineTests(unittest.TestCase):
                 ("color-contrast", 27),
             ],
         )
+
+    def test_phase11_wcag_rules(self) -> None:
+        from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
+
+        self.assertEqual(set(RULES_REGISTRY.keys()), set(ALL_RULE_CHECKS.keys()))
+        self.assertEqual(len(RULES_REGISTRY), 60)
+
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Phase 11 Rules</title>
+          <style>
+            .scroll-pane { overflow-y: auto; max-height: 120px; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <button type="button" role="presentation">Conflict button</button>
+            <div role="none" aria-describedby="tip-1">Conflict aria-describedby</div>
+            <table>
+              <tr><th></th><th scope="col">Value</th></tr>
+              <tr><td>Row 1</td><td>10</td></tr>
+            </table>
+            <ul role="tree">
+              <li role="treeitem"></li>
+            </ul>
+            <div id="tip-1" role="tooltip"></div>
+            <a href="/home"><img src="home.png" alt="Home"> Home</a>
+            <div class="scroll-pane">
+              <p>Long scrollable content with no focusable controls.</p>
+            </div>
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("presentation-role-conflict"), 2)
+        self.assertEqual(found.count("empty-table-header"), 1)
+        self.assertEqual(found.count("aria-treeitem-name"), 1)
+        self.assertEqual(found.count("aria-tooltip-name"), 1)
+        self.assertEqual(found.count("image-redundant-alt"), 1)
+        self.assertEqual(found.count("scrollable-region-focusable"), 1)
+
+        hidden_body_html = '<html lang="en"><head><title>Hidden</title></head><body aria-hidden="true"><main>Hi</main></body></html>'
+        self.assertIn("aria-hidden-body", self._rule_ids(hidden_body_html))
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Phase 11 Pass</title>
+          <style>
+            .scroll-pane { overflow-y: auto; max-height: 120px; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <img src="divider.png" alt="" role="presentation">
+            <table>
+              <tr><th scope="col">Metric</th><th scope="col">Value</th></tr>
+              <tr><td>Coverage</td><td>100%</td></tr>
+            </table>
+            <ul role="tree" aria-label="Files">
+              <li role="treeitem">src/index.html</li>
+            </ul>
+            <div role="tooltip">Press Enter to submit</div>
+            <a href="/home"><img src="home.png" alt=""> Home</a>
+            <a href="/profile"><img src="avatar.png" alt="Ada Lovelace portrait"> Profile</a>
+            <div class="scroll-pane" tabindex="0" role="region" aria-label="Release log">
+              <p>Keyboard-scrollable region.</p>
+            </div>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
 
 
 if __name__ == "__main__":

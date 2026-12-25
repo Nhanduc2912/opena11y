@@ -355,7 +355,7 @@ def format_html(summary: AuditSummary) -> str:
                 rule_counts[issue.rule_id] = rule_counts.get(issue.rule_id, 0) + 1
                 sev = html.escape(issue.severity.value)
                 snippet_html = (
-                    f'<pre><code>{html.escape(issue.snippet)}</code></pre>'
+                    f'<pre tabindex="0"><code>{html.escape(issue.snippet)}</code></pre>'
                     if issue.snippet
                     else ""
                 )
@@ -463,6 +463,7 @@ def format_html(summary: AuditSummary) -> str:
     .sev-moderate {{ background: #fef3c7; color: #78350f; }}
     .sev-minor {{ background: #e0f2fe; color: #0c4a6e; }}
     pre {{ background: #f1f5f9; color: #0f172a; padding: 0.45rem 0.6rem; border-radius: 4px; overflow-x: auto; margin: 0.45rem 0; font-size: 0.82rem; }}
+    pre:focus-visible {{ outline: 2px solid #1d4ed8; outline-offset: 2px; }}
     .fix {{ color: #1e293b; margin-top: 0.3rem; font-size: 0.88rem; }}
     [hidden] {{ display: none; }}
   </style>
@@ -604,7 +605,7 @@ def format_fix_json(previews: list[FileFixPreview], *, applied: bool = False) ->
     return json.dumps(payload, indent=2)
 
 
-def _render_diff_lines_html(unified_diff: str) -> str:
+def _render_diff_lines_html(unified_diff: str, file_path: str = "") -> str:
     if not unified_diff.strip():
         return '<p class="ok-msg">No textual diff generated.</p>'
     rendered: list[str] = []
@@ -620,7 +621,8 @@ def _render_diff_lines_html(unified_diff: str) -> str:
             rendered.append(f'<div class="diff-line diff-del"><del>{esc}</del></div>')
         else:
             rendered.append(f'<div class="diff-line diff-ctx">{esc}</div>')
-    return f'<div class="diff-view" role="region" aria-label="Unified diff">{"".join(rendered)}</div>'
+    label = f"Unified diff for {html.escape(file_path)}" if file_path else "Unified diff"
+    return f'<div class="diff-view" tabindex="0" role="region" aria-label="{label}">{"".join(rendered)}</div>'
 
 
 def format_fix_diff_html(previews: list[FileFixPreview]) -> str:
@@ -639,7 +641,7 @@ def format_fix_diff_html(previews: list[FileFixPreview]) -> str:
             f"<li><code>{html.escape(ch.rule_id)}</code> (line {ch.line}): {html.escape(ch.description)}</li>"
             for ch in preview.changes
         )
-        diff_html = _render_diff_lines_html(preview.unified_diff)
+        diff_html = _render_diff_lines_html(preview.unified_diff, preview.file_path)
         cards.append(
             '<section class="file-card">'
             '<div class="card-header">'
@@ -691,6 +693,7 @@ def format_fix_diff_html(previews: list[FileFixPreview]) -> str:
     .toggle-btn:focus-visible {{ outline: 2px solid #1d4ed8; outline-offset: 2px; }}
     .change-list {{ margin: 0 0 0.85rem; padding-left: 1.25rem; color: #1e293b; }}
     .diff-view {{ border: 1px solid #cbd5e1; border-radius: 6px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.84rem; background: #ffffff; }}
+    .diff-view:focus-visible {{ outline: 2px solid #1d4ed8; outline-offset: 2px; }}
     .diff-line {{ padding: 0.15rem 0.65rem; white-space: pre; }}
     .diff-meta {{ background: #f1f5f9; color: #334155; font-weight: 600; }}
     .diff-hunk {{ background: #eff6ff; color: #1e3a8a; font-weight: 600; }}

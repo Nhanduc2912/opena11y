@@ -568,6 +568,62 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="Empty <summary> elements inside <details> fail to announce what the disclosure toggles.",
         suggestion="Add visible text, aria-label, or aria-labelledby to <summary>.",
     ),
+    "aria-hidden-body": RuleInfo(
+        rule_id="aria-hidden-body",
+        title="<body> element must not have aria-hidden=\"true\"",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.CRITICAL,
+        description="Setting aria-hidden=\"true\" on <body> hides the entire page from screen readers.",
+        suggestion="Remove aria-hidden=\"true\" from the <body> element.",
+    ),
+    "presentation-role-conflict": RuleInfo(
+        rule_id="presentation-role-conflict",
+        title="Presentational roles must not conflict with focusability or global ARIA attributes",
+        wcag="1.3.1 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Elements with role=\"presentation\" or role=\"none\" lose their presentational semantics if focusable or given global ARIA attributes.",
+        suggestion="Remove role=\"presentation\"/\"none\", or remove focusability and global ARIA attributes.",
+    ),
+    "empty-table-header": RuleInfo(
+        rule_id="empty-table-header",
+        title="Table header <th> elements must have discernible text",
+        wcag="1.3.1 (Level A)",
+        severity=Severity.MODERATE,
+        description="Empty <th> header cells fail to communicate column or row labels to screen-reader users.",
+        suggestion="Add descriptive header text, aria-label, or use <td> if the cell is not a header.",
+    ),
+    "aria-treeitem-name": RuleInfo(
+        rule_id="aria-treeitem-name",
+        title="ARIA treeitem nodes must have an accessible name",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Elements with role=\"treeitem\" without discernible text or label cannot be identified in tree views.",
+        suggestion="Add visible text, aria-label, aria-labelledby, or title on role=\"treeitem\".",
+    ),
+    "aria-tooltip-name": RuleInfo(
+        rule_id="aria-tooltip-name",
+        title="ARIA tooltip elements must have an accessible name",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Elements with role=\"tooltip\" without text or an accessible label announce nothing to screen readers.",
+        suggestion="Add visible tooltip text, aria-label, aria-labelledby, or title on role=\"tooltip\".",
+    ),
+    "image-redundant-alt": RuleInfo(
+        rule_id="image-redundant-alt",
+        title="Images inside links or buttons should not repeat adjacent label text",
+        wcag="1.1.1 / 2.4.4 (Level A)",
+        severity=Severity.MINOR,
+        description="When an image's alt text duplicates the surrounding link or button text, screen readers read the text twice.",
+        suggestion="Use alt=\"\" for decorative icons alongside visible text, or provide distinct descriptive alt text.",
+    ),
+    "scrollable-region-focusable": RuleInfo(
+        rule_id="scrollable-region-focusable",
+        title="Scrollable regions must be keyboard accessible",
+        wcag="2.1.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Containers with overflow scroll/auto and no focusable element cannot be scrolled using the keyboard.",
+        suggestion="Add tabindex=\"0\" (and a landmark/region label) or ensure a focusable control is inside the scrollable container.",
+    ),
 }
 
 
@@ -3295,6 +3351,189 @@ def check_summary_name(root: HtmlNode, file_path: str, lines: list[str]) -> list
     return issues
 
 
+_GLOBAL_ARIA_ATTRS: frozenset[str] = frozenset({
+    "aria-atomic", "aria-braillelabel", "aria-brailleroledescription", "aria-busy",
+    "aria-controls", "aria-current", "aria-describedby", "aria-description",
+    "aria-details", "aria-dropeffect", "aria-errormessage", "aria-flowto",
+    "aria-grabbed", "aria-haspopup", "aria-invalid", "aria-keyshortcuts",
+    "aria-label", "aria-labelledby", "aria-live", "aria-owns",
+    "aria-relevant", "aria-roledescription",
+})
+
+
+def check_aria_hidden_body(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag == "body" and (node.attr("aria-hidden") or "").strip().lower() == "true":
+            issues.append(_make_issue(
+                "aria-hidden-body",
+                '<body> element has aria-hidden="true", hiding the entire document from screen readers.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_presentation_role_conflict(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        role = _primary_role(node)
+        if role not in {"presentation", "none"}:
+            continue
+        has_global_aria = any(
+            (node.attr(attr) or "").strip() not in {"", "dynamic"}
+            for attr in _GLOBAL_ARIA_ATTRS
+            if node.has_attr(attr)
+        )
+        is_focusable = _is_keyboard_focusable(node)
+        if is_focusable or has_global_aria:
+            reason = "is keyboard-focusable" if is_focusable else "has global ARIA attributes"
+            issues.append(_make_issue(
+                "presentation-role-conflict",
+                f'<{node.tag} role="{role}"> {reason}, causing a WAI-ARIA presentation role conflict.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_empty_table_header(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "th" or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) in {"presentation", "none"}:
+            continue
+        if not _has_accessible_name(node):
+            issues.append(_make_issue(
+                "empty-table-header",
+                "<th> table header cell has no discernible text or accessible name.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_aria_treeitem_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if _is_hidden_subtree(node) or _primary_role(node) != "treeitem":
+            continue
+        if not _has_accessible_name(node):
+            issues.append(_make_issue(
+                "aria-treeitem-name",
+                f'<{node.tag} role="treeitem"> has no accessible name.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_aria_tooltip_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if _is_hidden_subtree(node) or _primary_role(node) != "tooltip":
+            continue
+        if not _has_accessible_name(node):
+            issues.append(_make_issue(
+                "aria-tooltip-name",
+                f'<{node.tag} role="tooltip"> has no accessible name.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_image_redundant_alt(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if _is_hidden_subtree(node):
+            continue
+        role = _primary_role(node)
+        is_control = (
+            node.tag == "button"
+            or (node.tag == "a" and node.has_attr("href"))
+            or role in {"button", "link"}
+        )
+        if not is_control:
+            continue
+        visible = _normalize_label_text(node.full_text())
+        if not visible or "dynamic" in visible:
+            continue
+        for desc in node.walk():
+            if desc is node or desc.tag != "img" or _is_hidden_subtree(desc):
+                continue
+            if _primary_role(desc) in {"presentation", "none"}:
+                continue
+            raw_alt = (desc.attr("alt") or "").strip()
+            if not raw_alt or raw_alt.lower() == "dynamic":
+                continue
+            if _normalize_label_text(raw_alt) == visible:
+                issues.append(_make_issue(
+                    "image-redundant-alt",
+                    f'<img alt="{raw_alt}"> duplicates the surrounding <{node.tag}> text.',
+                    file_path,
+                    desc.line,
+                    desc.column,
+                    lines,
+                ))
+    return issues
+
+
+def check_scrollable_region_focusable(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    sheet_rules = _collect_stylesheet_rules(root, file_path)
+    issues: list[Issue] = []
+    hidden_subtrees: set[int] = set()
+
+    for node, decls, _, _, _ in _walk_nodes_with_context(root, sheet_rules):
+        if (node.parent is not None and id(node.parent) in hidden_subtrees) or _clean_css_val(decls.get("display", "")) == "none":
+            hidden_subtrees.add(id(node))
+            continue
+        if node.tag.startswith("#") or node.tag in {"html", "body", "head", "script", "style", "noscript", "template", "svg", "textarea", "select"}:
+            continue
+        if _is_hidden_subtree(node) or _clean_css_val(decls.get("visibility", "")) in {"hidden", "collapse"}:
+            continue
+
+        is_scrollable = False
+        for prop in ("overflow", "overflow-x", "overflow-y"):
+            val = _clean_css_val(decls.get(prop, ""))
+            if any(tok in {"auto", "scroll"} for tok in val.split()):
+                is_scrollable = True
+                break
+        if not is_scrollable:
+            continue
+
+        if not node.full_text() and not node.children:
+            continue
+
+        has_focusable = any(
+            not _is_hidden_subtree(desc) and _is_keyboard_focusable(desc)
+            for desc in node.walk()
+        )
+        if not has_focusable:
+            issues.append(_make_issue(
+                "scrollable-region-focusable",
+                f"Scrollable <{node.tag}> container is not keyboard focusable and has no focusable descendant.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
     "html-lang-valid": check_html_lang_valid,
@@ -3344,6 +3583,13 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "aria-required-children": check_aria_required_children,
     "fieldset-legend": check_fieldset_legend,
     "summary-name": check_summary_name,
+    "aria-hidden-body": check_aria_hidden_body,
+    "presentation-role-conflict": check_presentation_role_conflict,
+    "empty-table-header": check_empty_table_header,
+    "aria-treeitem-name": check_aria_treeitem_name,
+    "aria-tooltip-name": check_aria_tooltip_name,
+    "image-redundant-alt": check_image_redundant_alt,
+    "scrollable-region-focusable": check_scrollable_region_focusable,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,
