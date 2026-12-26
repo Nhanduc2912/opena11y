@@ -10,7 +10,14 @@ from typing import Sequence
 
 from opena11y import __version__
 from opena11y.config import CONFIG_FILENAME, IGNORE_FILENAME, load_config
-from opena11y.fixer import fix_path, interactive_fix, preview_fixes
+from opena11y.contrast import (
+    contrast_ratio,
+    meets_wcag_aa,
+    meets_wcag_aaa,
+    parse_color,
+    suggest_accessible_foreground,
+)
+from opena11y.fixer import AUTO_FIXABLE_RULES, fix_path, interactive_fix, preview_fixes
 from opena11y.models import AuditSummary, Severity
 from opena11y.reporters import (
     format_csv,
@@ -175,6 +182,31 @@ def build_parser() -> argparse.ArgumentParser:
         default="text",
         help="Output format for rules (default: text).",
     )
+    rules_cmd.add_argument(
+        "--fixable",
+        action="store_true",
+        help="Show only rules that have safe auto-fixes available.",
+    )
+
+    contrast_cmd = subparsers.add_parser("contrast", help="Check WCAG contrast ratio between two CSS colors.")
+    contrast_cmd.add_argument("foreground", help="Foreground CSS color (hex, rgb, hsl, oklch, color-mix, named, etc.).")
+    contrast_cmd.add_argument("background", help="Background CSS color.")
+    contrast_cmd.add_argument(
+        "--large",
+        action="store_true",
+        help="Evaluate primary pass/suggestion against WCAG AA large text (3.0:1 instead of 4.5:1).",
+    )
+    contrast_cmd.add_argument(
+        "--format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text).",
+    )
+    contrast_cmd.add_argument(
+        "--check",
+        action="store_true",
+        help="Exit non-zero (1) if the color pair fails WCAG AA.",
+    )
 
     init_cmd = subparsers.add_parser("init", help="Create starter .opena11y.json and .opena11yignore files.")
     init_cmd.add_argument("target", nargs="?", type=Path, default=Path("."), help="Target directory (default: current directory).")
@@ -247,27 +279,71 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.command == "contrast":
+        fg = parse_color(args.foreground)
+        if fg is None:
+            print(f"Error: Invalid foreground CSS color: {args.foreground}")
+            return 2
+        bg = parse_color(args.background)
+        if bg is None:
+            print(f"Error: Invalid background CSS color: {args.background}")
+            return 2
+        ratio = contrast_ratio(fg, bg)
+        aa_normal = meets_wcag_aa(ratio, large_text=False)
+        aa_large = meets_wcag_aa(ratio, large_text=True)
+        aaa_normal = meets_wcag_aaa(ratio, large_text=False)
+        aaa_large = meets_wcag_aaa(ratio, large_text=True)
+        target_ratio = 3.0 if args.large else 4.5
+        passes_target = ratio >= target_ratio
+        suggested = None if passes_target else suggest_accessible_foreground(fg, bg, target_ratio=target_ratio)
+        suggested_hex = f"#{suggested.r:02x}{suggested.g:02x}{suggested.b:02x}" if suggested is not None else None
+        if args.format == "json":
+            payload = {
+                "foreground": args.foreground,
+                "background": args.background,
+                "ratio": round(ratio, 2),
+                "wcag_aa_normal": aa_normal,
+                "wcag_aa_large": aa_large,
+                "wcag_aaa_normal": aaa_normal,
+                "wcag_aaa_large": aaa_large,
+                "suggested_foreground": suggested_hex,
+            }
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Contrast Ratio: {ratio:.2f}:1")
+            print(f"  WCAG AA  Normal (>= 4.5:1): {'PASS' if aa_normal else 'FAIL'}")
+            print(f"  WCAG AA  Large  (>= 3.0:1): {'PASS' if aa_large else 'FAIL'}")
+            print(f"  WCAG AAA Normal (>= 7.0:1): {'PASS' if aaa_normal else 'FAIL'}")
+            print(f"  WCAG AAA Large  (>= 4.5:1): {'PASS' if aaa_large else 'FAIL'}")
+            if suggested_hex is not None and suggested is not None:
+                new_ratio = contrast_ratio(suggested, bg)
+                print(f"  Suggested foreground for >= {target_ratio:.1f}:1: {suggested_hex} ({new_ratio:.2f}:1)")
+        return 1 if (args.check and not passes_target) else 0
+
     if args.command == "rules":
         if args.rule:
             rule = RULES_REGISTRY.get(args.rule)
             if rule is None:
                 print(f"Error: Unknown rule ID: {args.rule}")
                 return 2
+            is_fixable = rule.rule_id in AUTO_FIXABLE_RULES
             if args.format == "json":
                 print(json.dumps({
                     "rule_id": rule.rule_id,
                     "title": rule.title,
                     "wcag": rule.wcag,
                     "severity": rule.severity.value,
+                    "fixable": is_fixable,
                     "description": rule.description,
                     "suggestion": rule.suggestion,
                 }, indent=2))
                 return 0
             if args.format == "md":
-                print(format_rules_markdown([rule]))
+                print(format_rules_markdown([rule], AUTO_FIXABLE_RULES))
                 return 0
             print(f"{rule.rule_id} [{rule.severity.value.upper()}] - {rule.title}")
             print(f"  WCAG: {rule.wcag}")
+            print(f"  Auto-fix: {'Available' if is_fixable else 'Manual'}")
             print(f"  Why:  {rule.description}")
             print(f"  Fix:  {rule.suggestion}")
             return 0
@@ -276,6 +352,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             for r in RULES_REGISTRY.values()
             if (args.severity is None or r.severity.value == args.severity)
             and (args.wcag is None or args.wcag.strip().lower() in r.wcag.lower())
+            and (not args.fixable or r.rule_id in AUTO_FIXABLE_RULES)
         ]
         if args.format == "json":
             print(json.dumps([
@@ -284,6 +361,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "title": r.title,
                     "wcag": r.wcag,
                     "severity": r.severity.value,
+                    "fixable": r.rule_id in AUTO_FIXABLE_RULES,
                     "description": r.description,
                     "suggestion": r.suggestion,
                 }
@@ -291,10 +369,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             ], indent=2))
             return 0
         if args.format == "md":
-            print(format_rules_markdown(filtered_rules))
+            print(format_rules_markdown(filtered_rules, AUTO_FIXABLE_RULES))
             return 0
         for rule in filtered_rules:
-            print(f"{rule.rule_id:<28} [{rule.severity.value:<8}] WCAG {rule.wcag:<18} {rule.title}")
+            fix_tag = " [auto-fix]" if rule.rule_id in AUTO_FIXABLE_RULES else ""
+            print(f"{rule.rule_id:<34} [{rule.severity.value:<8}] WCAG {rule.wcag:<18} {rule.title}{fix_tag}")
         return 0
 
     if args.command == "init":

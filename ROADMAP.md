@@ -67,3 +67,9 @@
 - [x] 7 new WCAG 2.1/2.2 & WAI-ARIA rules (60 total): `aria-hidden-body`, `presentation-role-conflict`, `empty-table-header`, `aria-treeitem-name`, `aria-tooltip-name`, `image-redundant-alt`, and `scrollable-region-focusable`
 - [x] Astro (`.astro`) component template extraction (frontmatter stripping, `class:list`, `set:text`/`set:html`, `<style>` preservation), Svelte `style:*` directive merging, and safe `aria-hidden-body` auto-fix
 - [x] `opena11y fix --rule`/`--disable-rule`/`--ignore` flags, `opena11y rules --format md` Markdown catalog, keyboard-scrollable HTML report snippets/diffs (`tabindex="0"`), and `/` search shortcut in HTML reports
+
+## Phase 12: Wide-Gamut Color-Mix, Font Shorthand, 67 WCAG Rules & Contrast CLI (Complete)
+- [x] CSS Color 5 `color-mix()` in `display-p3`/`a98-rgb`/`prophoto-rgb`/`rec2020`/`xyz`/`xyz-d65`/`xyz-d50`, CSS `font` shorthand weight/size extraction, percentage & keyword `font-size` scaling, `@media (prefers-color-scheme: light)` support, `:nth-last-of-type()` selector matching, and accessible foreground color suggestion
+- [x] 7 new WCAG 2.1/2.2 & WAI-ARIA rules (67 total): `html-xml-lang-mismatch`, `avoid-inline-spacing`, `aria-roledescription`, `aria-numeric-range`, `aria-activedescendant-has-tabindex`, `optgroup-label`, and `link-in-text-block`
+- [x] JSX `dangerouslySetInnerHTML`, Vue `v-text`/`v-html`, Svelte `{@html}` content extraction, JSX spacing style properties, and safe `avoid-inline-spacing` auto-fix
+- [x] `opena11y contrast` CLI color-pair checker with AA/AAA evaluation & color suggestion, plus `opena11y rules --fixable` filtering and Markdown auto-fix metadata

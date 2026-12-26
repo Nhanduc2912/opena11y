@@ -194,6 +194,32 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code_fix_bad, 2)
         self.assertIn("Unknown rule ID", out_fix_bad)
 
+    def test_contrast_command_and_rules_fixable_filter(self) -> None:
+        code_pass, out_pass = self._run("contrast", "#111111", "#ffffff")
+        self.assertEqual(code_pass, 0)
+        self.assertIn("WCAG AA  Normal (>= 4.5:1): PASS", out_pass)
+
+        code_fail_nocheck, out_fail = self._run("contrast", "#aaaaaa", "#ffffff")
+        self.assertEqual(code_fail_nocheck, 0)
+        self.assertIn("WCAG AA  Normal (>= 4.5:1): FAIL", out_fail)
+        self.assertIn("Suggested foreground", out_fail)
+
+        code_check_fail, out_json = self._run("contrast", "oklch(0.75 0 0)", "#ffffff", "--format", "json", "--check")
+        self.assertEqual(code_check_fail, 1)
+        payload = json.loads(out_json)
+        self.assertFalse(payload["wcag_aa_normal"])
+        self.assertIsNotNone(payload["suggested_foreground"])
+
+        code_bad_color, _ = self._run("contrast", "not-a-color", "#ffffff")
+        self.assertEqual(code_bad_color, 2)
+
+        code_fixable, out_fixable = self._run("rules", "--fixable", "--format", "json")
+        self.assertEqual(code_fixable, 0)
+        fixable_items = json.loads(out_fixable)
+        self.assertTrue(len(fixable_items) >= 8)
+        self.assertTrue(all(item["fixable"] for item in fixable_items))
+        self.assertTrue(any(item["rule_id"] == "avoid-inline-spacing" for item in fixable_items))
+
 
 if __name__ == "__main__":
     unittest.main()

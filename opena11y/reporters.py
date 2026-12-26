@@ -754,18 +754,19 @@ def format_fix_diff_html(previews: list[FileFixPreview]) -> str:
 """
 
 
-def format_rules_markdown(rules: list[RuleInfo]) -> str:
+def format_rules_markdown(rules: list[RuleInfo], fixable_rules: frozenset[str] | set[str] = frozenset()) -> str:
     """Format supported WCAG rules as a Markdown table."""
     lines = [
         "# OpenA11y WCAG Rules",
         "",
         f"Total rules: {len(rules)}",
         "",
-        "| Rule ID | Severity | WCAG | Title |",
-        "|---|---|---|---|",
+        "| Rule ID | Severity | WCAG | Auto-Fix | Title |",
+        "|---|---|---|---|---|",
     ]
     for rule in rules:
         safe_wcag = rule.wcag.replace("|", "\\|")
         safe_title = rule.title.replace("|", "\\|")
-        lines.append(f"| `{rule.rule_id}` | {rule.severity.value} | {safe_wcag} | {safe_title} |")
+        fix_mark = "Yes" if rule.rule_id in fixable_rules else "—"
+        lines.append(f"| `{rule.rule_id}` | {rule.severity.value} | {safe_wcag} | {fix_mark} | {safe_title} |")
     return "\n".join(lines)
