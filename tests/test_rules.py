@@ -905,6 +905,42 @@ class RuleEngineTests(unittest.TestCase):
         </html>"""
         self.assertEqual(self._rule_ids(good_html), [])
 
+    def test_css_font_shorthand_percentage_root_light_media_and_nth_last_of_type(self) -> None:
+        html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Font Shorthand &amp; nth-last-of-type</title>
+          <style>
+            html { font-size: 62.5%; }
+            @media (prefers-color-scheme: light) {
+              .lead { font: bold 2rem/1.4 sans-serif; color: #767676; background-color: #ffffff; }
+            }
+            .list p:nth-last-of-type(1) { color: #aaaaaa; background-color: #ffffff; }
+            .list p:nth-last-of-type(2) { color: #111111; background-color: #ffffff; }
+            .tiny-rem { width: 2rem; height: 2rem; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <p class="lead">2rem at 62.5% root (10px) is 20px bold -> large text passes AA at 4.54:1</p>
+            <div class="list">
+              <p>Second to last p passes</p>
+              <span>Non-p trailing sibling</span>
+              <p>Last p fails contrast via nth-last-of-type(1)</p>
+            </div>
+            <button type="button" class="tiny-rem">x</button>
+          </main>
+        </body>
+        </html>"""
+        issues = run_rules(parse_html(html), "test.html", html)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in issues],
+            [
+                ("color-contrast", 21),
+                ("target-size", 23),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,7 @@ from opena11y.contrast import (
     parse_color,
     parse_css_length_px,
     parse_declarations,
+    parse_font_shorthand,
     parse_font_size_px,
     parse_opacity,
     parse_padding_px,
@@ -1324,7 +1325,7 @@ _STATIC_PSEUDO_CLASSES = frozenset({
     "first-child", "last-child", "only-child",
     "first-of-type", "last-of-type", "only-of-type",
 })
-_FUNC_PSEUDO_RE = re.compile(r"^:(not|is|where|nth-child|nth-last-child|nth-of-type|has)\(", re.IGNORECASE)
+_FUNC_PSEUDO_RE = re.compile(r"^:(not|is|where|nth-child|nth-last-child|nth-of-type|nth-last-of-type|has)\(", re.IGNORECASE)
 _SIMPLE_PSEUDO_RE = re.compile(r"^:([a-zA-Z0-9_-]+)")
 _NTH_EXPR_RE = re.compile(r"^(?:([+-]?\d*)n)?\s*([+-]?\s*\d+)?$", re.IGNORECASE)
 
@@ -1478,13 +1479,13 @@ def _matches_nth_pseudo(node: HtmlNode, pseudo_name: str, expr: str) -> bool:
     if node.parent is None or node.parent.tag.startswith("#"):
         return False
     siblings = _element_siblings(node)
-    if pseudo_name == "nth-of-type":
+    if pseudo_name in {"nth-of-type", "nth-last-of-type"}:
         siblings = [s for s in siblings if s.tag == node.tag]
     try:
         idx = siblings.index(node)
     except ValueError:
         return False
-    pos = (len(siblings) - idx) if pseudo_name == "nth-last-child" else (idx + 1)
+    pos = (len(siblings) - idx) if pseudo_name in {"nth-last-child", "nth-last-of-type"} else (idx + 1)
     return _matches_nth_expr(pos, expr)
 
 
@@ -1631,7 +1632,7 @@ def _matches_compound_selector(node: HtmlNode, compound: str) -> tuple[int, int,
                 if close_paren == -1:
                     return None
                 inner = rest[open_paren + 1 : close_paren].strip()
-                if pseudo_name in {"nth-child", "nth-last-child", "nth-of-type"}:
+                if pseudo_name in {"nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"}:
                     if not _matches_nth_pseudo(node, pseudo_name, inner):
                         return None
                     class_attr_count += 1
@@ -1742,7 +1743,7 @@ def _estimate_selector_specificity(selector: str) -> tuple[int, int, int] | None
                     if close_paren == -1:
                         return None
                     pseudo_l = func_m.group(1).lower()
-                    if pseudo_l in {"nth-child", "nth-last-child", "nth-of-type"}:
+                    if pseudo_l in {"nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"}:
                         total[1] += 1
                     elif pseudo_l != "where":
                         inner = rest[func_m.end() : close_paren]
@@ -1919,22 +1920,33 @@ def _node_css_declarations(node: HtmlNode, sheet_rules: dict[str, dict[str, str]
     return {**normal_decls, **important_decls}
 
 
+def _extract_font_props(decls: dict[str, str]) -> tuple[str | None, str | None]:
+    """Return (font_size, font_weight) considering both individual properties and font shorthand."""
+    sh_weight, sh_size = parse_font_shorthand(decls["font"]) if "font" in decls else (None, None)
+    size_val = decls.get("font-size") or sh_size
+    weight_val = decls.get("font-weight") or sh_weight
+    return size_val, weight_val
+
+
 def _resolve_root_font_px(root: HtmlNode, sheet_rules: dict[str, dict[str, str]], root_vars: dict[str, str]) -> float:
     html_node = next((n for n in root.walk() if n.tag == "html"), None)
     if html_node is not None:
         raw_decls = _node_css_declarations(html_node, sheet_rules)
         decls = resolve_declarations_vars(raw_decls, root_vars)
-        if "font-size" in decls:
-            px = parse_font_size_px(decls["font-size"], rem_px=16.0, em_px=16.0)
+        size_val, _ = _extract_font_props(decls)
+        if size_val:
+            px = parse_font_size_px(size_val, rem_px=16.0, em_px=16.0)
             if px is not None and px > 0:
                 return px
     for sel in (":root", "html"):
         raw = sheet_rules.get(sel)
-        if raw and "font-size" in raw:
+        if raw:
             decls = resolve_declarations_vars(raw, root_vars)
-            px = parse_font_size_px(decls["font-size"], rem_px=16.0, em_px=16.0)
-            if px is not None and px > 0:
-                return px
+            size_val, _ = _extract_font_props(decls)
+            if size_val:
+                px = parse_font_size_px(size_val, rem_px=16.0, em_px=16.0)
+                if px is not None and px > 0:
+                    return px
     return 16.0
 
 
@@ -1943,8 +1955,9 @@ def _resolve_node_font_px(
     parent_font_px: float,
     root_font_px: float,
 ) -> float:
-    if "font-size" in decls:
-        px = parse_font_size_px(decls["font-size"], rem_px=root_font_px, em_px=parent_font_px)
+    size_val, _ = _extract_font_props(decls)
+    if size_val:
+        px = parse_font_size_px(size_val, rem_px=root_font_px, em_px=parent_font_px)
         if px is not None and px > 0:
             return px
     return parent_font_px
@@ -2053,11 +2066,13 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
                 explicit = True
 
         merged_font = dict(inherited_font)
-        for prop in ("font-size", "font-weight"):
-            if prop in decls:
-                merged_font[prop] = decls[prop]
+        sh_size, sh_weight = _extract_font_props(decls)
+        if sh_size:
+            merged_font["font-size"] = sh_size
+        if sh_weight:
+            merged_font["font-weight"] = sh_weight
         if "font-size" in merged_font and (
-            "font-size" in decls or merged_font["font-size"] != f"{node_font_px:g}px"
+            sh_size is not None or merged_font["font-size"] != f"{node_font_px:g}px"
         ):
             if parse_font_size_px(merged_font["font-size"], rem_px=root_font_px, em_px=parent_font_px) is not None:
                 merged_font["font-size"] = f"{node_font_px:g}px"

@@ -21,12 +21,15 @@ from opena11y.contrast import (
     parse_color,
     parse_css_length_px,
     parse_declarations,
+    parse_font_shorthand,
+    parse_font_size_px,
     parse_opacity,
     parse_padding_px,
     parse_stylesheet_rules,
     relative_luminance,
     resolve_css_var,
     resolve_declarations_vars,
+    suggest_accessible_foreground,
 )
 
 
@@ -281,6 +284,48 @@ class ContrastTests(unittest.TestCase):
         self.assertAlmostEqual(parse_css_length_px("clamp(12px, 1.5rem, 32px)") or 0.0, 24.0)
         self.assertIsNone(parse_css_length_px("calc(24px / 0)"))
         self.assertIsNone(parse_css_length_px("calc(2 + 2)"))
+
+    def test_wide_gamut_color_mix_font_shorthand_percentage_and_suggest_fg(self) -> None:
+        # Wide-gamut and XYZ color-mix interpolation
+        p3_mix = parse_color("color-mix(in display-p3, #ff0000, #0000ff)")
+        assert p3_mix is not None
+        self.assertGreaterEqual(p3_mix.r, 120)
+        self.assertLessEqual(p3_mix.r, 136)
+        self.assertGreater(p3_mix.b, 140)
+
+        xyz_mix = parse_color("color-mix(in xyz-d65, #000000, #ffffff)")
+        assert xyz_mix is not None
+        self.assertGreater(xyz_mix.r, 170)
+
+        xyz50_mix = parse_color("color-mix(in xyz-d50, #000000, #ffffff)")
+        assert xyz50_mix is not None
+        self.assertGreater(xyz50_mix.r, 170)
+
+        a98_mix = parse_color("color-mix(in a98-rgb, #00ff00, #ffffff)")
+        assert a98_mix is not None
+        self.assertGreaterEqual(a98_mix.g, 250)
+
+        rec_mix = parse_color("color-mix(in rec2020, #000000, #ffffff)")
+        assert rec_mix is not None
+        pro_mix = parse_color("color-mix(in prophoto-rgb, #000000, #ffffff)")
+        assert pro_mix is not None
+
+        # Percentage and keyword font sizes + font shorthand
+        self.assertAlmostEqual(parse_font_size_px("62.5%", rem_px=16.0, em_px=16.0) or 0.0, 10.0)
+        self.assertAlmostEqual(parse_font_size_px("x-large") or 0.0, 24.0)
+        self.assertAlmostEqual(parse_font_size_px("larger", em_px=15.0) or 0.0, 18.0)
+        self.assertEqual(parse_font_shorthand("italic bold 19px/1.5 system-ui, sans-serif"), ("bold", "19px"))
+        self.assertEqual(parse_font_shorthand("700 1.5rem/1.4 Georgia, serif"), ("700", "1.5rem"))
+
+        # Light prefers-color-scheme should be collected while dark is skipped
+        light_css = "@media (prefers-color-scheme: light) { .tag { color: #1e293b; } }"
+        self.assertEqual(parse_stylesheet_rules(light_css)[".tag"]["color"], "#1e293b")
+
+        # Suggest accessible foreground
+        suggested = suggest_accessible_foreground(RGBA(170, 170, 170, 1.0), WHITE, target_ratio=4.5)
+        assert suggested is not None
+        self.assertGreaterEqual(contrast_ratio(suggested, WHITE), 4.5)
+        self.assertEqual(suggest_accessible_foreground(BLACK, WHITE, target_ratio=4.5), BLACK)
 
 
 if __name__ == "__main__":

@@ -299,6 +299,14 @@ def _hwb_to_rgb(h_deg: float, w_pct: float, b_pct: float) -> tuple[int, int, int
     )
 
 
+def _srgb_gamma_encode_unclamped(linear: float) -> float:
+    sign = -1.0 if linear < 0.0 else 1.0
+    av = abs(linear)
+    if av <= 0.0031308:
+        return 12.92 * linear
+    return sign * (1.055 * (av ** (1.0 / 2.4)) - 0.055)
+
+
 def _srgb_gamma_encode_float(linear: float) -> float:
     c = max(0.0, min(1.0, linear))
     if c <= 0.0031308:
@@ -504,16 +512,125 @@ def _xyz_d65_to_d50(x: float, y: float, z: float) -> tuple[float, float, float]:
     )
 
 
-def _rgb_to_lab(r: int, g: int, b: int) -> tuple[float, float, float]:
-    """Convert 8-bit sRGB channels to CIE Lab (D50, L in [0, 100])."""
+def _rgb_to_xyz_d65(r: int, g: int, b: int) -> tuple[float, float, float]:
+    """Convert 8-bit sRGB channels to CIE XYZ (D65)."""
     r_lin = _linearize_channel(r)
     g_lin = _linearize_channel(g)
     b_lin = _linearize_channel(b)
+    return (
+        0.41239079926595934 * r_lin + 0.357584339383878 * g_lin + 0.1804807884018343 * b_lin,
+        0.21263900587151027 * r_lin + 0.715168678767756 * g_lin + 0.07219231536073371 * b_lin,
+        0.01933081871559182 * r_lin + 0.11919477979462598 * g_lin + 0.9505321522496607 * b_lin,
+    )
 
-    x65 = 0.41239079926595934 * r_lin + 0.357584339383878 * g_lin + 0.1804807884018343 * b_lin
-    y65 = 0.21263900587151027 * r_lin + 0.715168678767756 * g_lin + 0.07219231536073371 * b_lin
-    z65 = 0.01933081871559182 * r_lin + 0.11919477979462598 * g_lin + 0.9505321522496607 * b_lin
 
+def _rgb_to_display_p3(r: int, g: int, b: int) -> tuple[float, float, float]:
+    x, y, z = _rgb_to_xyz_d65(r, g, b)
+    r_lin = 2.493496911941425 * x - 0.9313836179191239 * y - 0.40271078445071684 * z
+    g_lin = -0.8294889695615747 * x + 1.7626640603183463 * y + 0.023624685841943577 * z
+    b_lin = 0.03584583024378447 * x - 0.07617238926804182 * y + 0.9568845240076872 * z
+    return (
+        _srgb_gamma_encode_unclamped(r_lin),
+        _srgb_gamma_encode_unclamped(g_lin),
+        _srgb_gamma_encode_unclamped(b_lin),
+    )
+
+
+def _display_p3_to_rgb(c1: float, c2: float, c3: float) -> tuple[int, int, int]:
+    r_lin = _srgb_linearize_float(c1)
+    g_lin = _srgb_linearize_float(c2)
+    b_lin = _srgb_linearize_float(c3)
+    x65 = 0.4865709486482162 * r_lin + 0.26566769316909306 * g_lin + 0.1982172852343625 * b_lin
+    y65 = 0.2289745640697488 * r_lin + 0.6917385218365064 * g_lin + 0.079286914093745 * b_lin
+    z65 = 0.04511338185890264 * g_lin + 1.043944368900976 * b_lin
+    return _xyz_d65_to_rgb(x65, y65, z65)
+
+
+def _rgb_to_a98(r: int, g: int, b: int) -> tuple[float, float, float]:
+    x, y, z = _rgb_to_xyz_d65(r, g, b)
+    r_lin = 1.9668218218893714 * x - 0.5486509327579772 * y - 0.29743451988296424 * z
+    g_lin = -0.9551962721912953 * x + 1.938361983365805 * y + 0.02708434265463801 * z
+    b_lin = 0.01448358565558654 * x - 0.1292978858720944 * y + 1.0091844260004338 * z
+    exp = 256.0 / 563.0
+    return (
+        math.copysign(abs(r_lin) ** exp, r_lin),
+        math.copysign(abs(g_lin) ** exp, g_lin),
+        math.copysign(abs(b_lin) ** exp, b_lin),
+    )
+
+
+def _a98_to_rgb(c1: float, c2: float, c3: float) -> tuple[int, int, int]:
+    exp = 563.0 / 256.0
+    r_lin = math.copysign(abs(c1) ** exp, c1)
+    g_lin = math.copysign(abs(c2) ** exp, c2)
+    b_lin = math.copysign(abs(c3) ** exp, c3)
+    x65 = 0.5766690429101305 * r_lin + 0.1855582379065463 * g_lin + 0.1882286462349947 * b_lin
+    y65 = 0.29734497525053605 * r_lin + 0.6273635662554661 * g_lin + 0.07529145849399788 * b_lin
+    z65 = 0.02703136138641234 * r_lin + 0.07068885253582723 * g_lin + 0.9913375368376388 * b_lin
+    return _xyz_d65_to_rgb(x65, y65, z65)
+
+
+def _rgb_to_prophoto(r: int, g: int, b: int) -> tuple[float, float, float]:
+    x65, y65, z65 = _rgb_to_xyz_d65(r, g, b)
+    x50, y50, z50 = _xyz_d65_to_d50(x65, y65, z65)
+    r_lin = 1.3457989731028281 * x50 - 0.25558010007997534 * y50 - 0.05110628506753401 * z50
+    g_lin = -0.5446224939028347 * x50 + 1.5082327413132781 * y50 + 0.02053603239147973 * z50
+    b_lin = 1.2119675456389454 * z50
+    def _enc(v: float) -> float:
+        av = abs(v)
+        if av < (1.0 / 512.0):
+            return 16.0 * v
+        return math.copysign(av ** (1.0 / 1.8), v)
+    return _enc(r_lin), _enc(g_lin), _enc(b_lin)
+
+
+def _prophoto_to_rgb(c1: float, c2: float, c3: float) -> tuple[int, int, int]:
+    def _lin(v: float) -> float:
+        av = abs(v)
+        if av < (16.0 / 512.0):
+            return v / 16.0
+        return math.copysign(av ** 1.8, v)
+    r_lin, g_lin, b_lin = _lin(c1), _lin(c2), _lin(c3)
+    x50 = 0.7977604896723027 * r_lin + 0.13518583717574031 * g_lin + 0.0313493495815248 * b_lin
+    y50 = 0.2880711282292934 * r_lin + 0.7118432178101014 * g_lin + 0.00008565396060525902 * b_lin
+    z50 = 0.8251046025104602 * b_lin
+    x65, y65, z65 = _xyz_d50_to_d65(x50, y50, z50)
+    return _xyz_d65_to_rgb(x65, y65, z65)
+
+
+def _rgb_to_rec2020(r: int, g: int, b: int) -> tuple[float, float, float]:
+    x, y, z = _rgb_to_xyz_d65(r, g, b)
+    r_lin = 1.7166511879712674 * x - 0.35567078377639233 * y - 0.25336628137365974 * z
+    g_lin = -0.6666843518324892 * x + 1.6164812366349395 * y + 0.01576854581391113 * z
+    b_lin = 0.017639857445310783 * x - 0.042770613257808524 * y + 0.9421031212354738 * z
+    rec_alpha = 1.09929682680944
+    rec_beta = 0.018053968510807
+    def _enc(v: float) -> float:
+        av = abs(v)
+        if av < rec_beta:
+            return 4.5 * v
+        return math.copysign(rec_alpha * (av ** 0.45) - (rec_alpha - 1.0), v)
+    return _enc(r_lin), _enc(g_lin), _enc(b_lin)
+
+
+def _rec2020_to_rgb(c1: float, c2: float, c3: float) -> tuple[int, int, int]:
+    rec_alpha = 1.09929682680944
+    rec_beta = 0.018053968510807
+    def _lin(v: float) -> float:
+        av = abs(v)
+        if av < rec_beta * 4.5:
+            return v / 4.5
+        return math.copysign(((av + rec_alpha - 1.0) / rec_alpha) ** (1.0 / 0.45), v)
+    r_lin, g_lin, b_lin = _lin(c1), _lin(c2), _lin(c3)
+    x65 = 0.6369580483012914 * r_lin + 0.14461690358620832 * g_lin + 0.1688809751641721 * b_lin
+    y65 = 0.2627002120112671 * r_lin + 0.6779980715188708 * g_lin + 0.05930171646986196 * b_lin
+    z65 = 0.028072693049087428 * g_lin + 1.060985057710791 * b_lin
+    return _xyz_d65_to_rgb(x65, y65, z65)
+
+
+def _rgb_to_lab(r: int, g: int, b: int) -> tuple[float, float, float]:
+    """Convert 8-bit sRGB channels to CIE Lab (D50, L in [0, 100])."""
+    x65, y65, z65 = _rgb_to_xyz_d65(r, g, b)
     x50, y50, z50 = _xyz_d65_to_d50(x65, y65, z65)
     xr = x50 / 0.9642956764295677
     yr = y50 / 1.0
@@ -604,7 +721,10 @@ def _parse_color_mix(text: str, current_color: RGBA | None = None) -> RGBA | Non
     color_space = method_tokens[1]
     hue_method = "shorter"
     polar_spaces = {"hsl", "hwb", "lch", "oklch"}
-    rect_spaces = {"srgb", "srgb-linear", "lab", "oklab"}
+    rect_spaces = {
+        "srgb", "srgb-linear", "display-p3", "a98-rgb", "prophoto-rgb", "rec2020",
+        "xyz", "xyz-d65", "xyz-d50", "lab", "oklab",
+    }
 
     if color_space in rect_spaces:
         if len(method_tokens) != 2:
@@ -720,6 +840,28 @@ def _parse_color_mix(text: str, current_color: RGBA | None = None) -> RGBA | Non
         r, g, b = _oklab_to_rgb(l_mix, ch_mix * math.cos(hue_rad), ch_mix * math.sin(hue_rad))
         return RGBA(r, g, b, out_alpha)
 
+    if color_space in {"display-p3", "a98-rgb", "prophoto-rgb", "rec2020", "xyz", "xyz-d65", "xyz-d50"}:
+        if color_space == "display-p3":
+            conv_in, conv_out = _rgb_to_display_p3, _display_p3_to_rgb
+        elif color_space == "a98-rgb":
+            conv_in, conv_out = _rgb_to_a98, _a98_to_rgb
+        elif color_space == "prophoto-rgb":
+            conv_in, conv_out = _rgb_to_prophoto, _prophoto_to_rgb
+        elif color_space == "rec2020":
+            conv_in, conv_out = _rgb_to_rec2020, _rec2020_to_rgb
+        elif color_space == "xyz-d50":
+            conv_in = lambda r, g, b: _xyz_d65_to_d50(*_rgb_to_xyz_d65(r, g, b))
+            conv_out = lambda x, y, z: _xyz_d65_to_rgb(*_xyz_d50_to_d65(x, y, z))
+        else:
+            conv_in, conv_out = _rgb_to_xyz_d65, _xyz_d65_to_rgb
+        u1, v1, z1 = conv_in(c1.r, c1.g, c1.b)
+        u2, v2, z2 = conv_in(c2.r, c2.g, c2.b)
+        u_mix = (u1 * c1.a * w1 + u2 * c2.a * w2) / a_interp
+        v_mix = (v1 * c1.a * w1 + v2 * c2.a * w2) / a_interp
+        z_mix = (z1 * c1.a * w1 + z2 * c2.a * w2) / a_interp
+        r, g, b = conv_out(u_mix, v_mix, z_mix)
+        return RGBA(r, g, b, out_alpha)
+
     r_lin = (_linearize_channel(c1.r) * c1.a * w1 + _linearize_channel(c2.r) * c2.a * w2) / a_interp
     g_lin = (_linearize_channel(c1.g) * c1.a * w1 + _linearize_channel(c2.g) * c2.a * w2) / a_interp
     b_lin = (_linearize_channel(c1.b) * c1.a * w1 + _linearize_channel(c2.b) * c2.a * w2) / a_interp
@@ -760,49 +902,16 @@ def _parse_color_function(text: str) -> RGBA | None:
     if space == "srgb-linear":
         return RGBA(_srgb_gamma_encode(c1), _srgb_gamma_encode(c2), _srgb_gamma_encode(c3), alpha)
     if space == "display-p3":
-        r_lin = _srgb_linearize_float(c1)
-        g_lin = _srgb_linearize_float(c2)
-        b_lin = _srgb_linearize_float(c3)
-        x65 = 0.4865709486482162 * r_lin + 0.26566769316909306 * g_lin + 0.1982172852343625 * b_lin
-        y65 = 0.2289745640697488 * r_lin + 0.6917385218365064 * g_lin + 0.079286914093745 * b_lin
-        z65 = 0.04511338185890264 * g_lin + 1.043944368900976 * b_lin
-        r, g, b = _xyz_d65_to_rgb(x65, y65, z65)
+        r, g, b = _display_p3_to_rgb(c1, c2, c3)
         return RGBA(r, g, b, alpha)
     if space == "a98-rgb":
-        def _a98_lin(v: float) -> float:
-            return math.copysign(abs(v) ** (563.0 / 256.0), v)
-        r_lin, g_lin, b_lin = _a98_lin(c1), _a98_lin(c2), _a98_lin(c3)
-        x65 = 0.5766690429101305 * r_lin + 0.1855582379065463 * g_lin + 0.1882286462349947 * b_lin
-        y65 = 0.29734497525053605 * r_lin + 0.6273635662554661 * g_lin + 0.07529145849399788 * b_lin
-        z65 = 0.02703136138641234 * r_lin + 0.07068885253582723 * g_lin + 0.9913375368376388 * b_lin
-        r, g, b = _xyz_d65_to_rgb(x65, y65, z65)
+        r, g, b = _a98_to_rgb(c1, c2, c3)
         return RGBA(r, g, b, alpha)
     if space == "prophoto-rgb":
-        def _prophoto_lin(v: float) -> float:
-            av = abs(v)
-            if av < (16.0 / 512.0):
-                return v / 16.0
-            return math.copysign(av ** 1.8, v)
-        r_lin, g_lin, b_lin = _prophoto_lin(c1), _prophoto_lin(c2), _prophoto_lin(c3)
-        x50 = 0.7977604896723027 * r_lin + 0.13518583717574031 * g_lin + 0.0313493495815248 * b_lin
-        y50 = 0.2880711282292934 * r_lin + 0.7118432178101014 * g_lin + 0.00008565396060525902 * b_lin
-        z50 = 0.8251046025104602 * b_lin
-        x65, y65, z65 = _xyz_d50_to_d65(x50, y50, z50)
-        r, g, b = _xyz_d65_to_rgb(x65, y65, z65)
+        r, g, b = _prophoto_to_rgb(c1, c2, c3)
         return RGBA(r, g, b, alpha)
     if space == "rec2020":
-        rec_alpha = 1.09929682680944
-        rec_beta = 0.018053968510807
-        def _rec2020_lin(v: float) -> float:
-            av = abs(v)
-            if av < rec_beta * 4.5:
-                return v / 4.5
-            return math.copysign(((av + rec_alpha - 1.0) / rec_alpha) ** (1.0 / 0.45), v)
-        r_lin, g_lin, b_lin = _rec2020_lin(c1), _rec2020_lin(c2), _rec2020_lin(c3)
-        x65 = 0.6369580483012914 * r_lin + 0.14461690358620832 * g_lin + 0.1688809751641721 * b_lin
-        y65 = 0.2627002120112671 * r_lin + 0.6779980715188708 * g_lin + 0.05930171646986196 * b_lin
-        z65 = 0.028072693049087428 * g_lin + 1.060985057710791 * b_lin
-        r, g, b = _xyz_d65_to_rgb(x65, y65, z65)
+        r, g, b = _rec2020_to_rgb(c1, c2, c3)
         return RGBA(r, g, b, alpha)
     if space in {"xyz", "xyz-d65"}:
         r, g, b = _xyz_d65_to_rgb(c1, c2, c3)
@@ -1303,9 +1412,13 @@ def _should_skip_at_rule(prelude_lower: str) -> bool:
     if prelude_lower.startswith(("@keyframes", "@-webkit-keyframes", "@-moz-keyframes", "@font-face", "@page", "@property")):
         return True
     if prelude_lower.startswith("@media"):
+        if "prefers-color-scheme" in prelude_lower and "light" not in prelude_lower:
+            return True
+        if "prefers-color-scheme" in prelude_lower and "dark" in prelude_lower:
+            return True
         return any(
             token in prelude_lower
-            for token in ("prefers-color-scheme", "prefers-contrast", "forced-colors", "print")
+            for token in ("prefers-contrast", "forced-colors", "print")
         )
     return False
 
@@ -1555,14 +1668,113 @@ def parse_css_length_px(
     return _unit_length_to_px(val, unit, rem_px, em_px)
 
 
+_FONT_SIZE_KEYWORDS: dict[str, float] = {
+    "xx-small": 9.0,
+    "x-small": 10.0,
+    "small": 13.0,
+    "medium": 16.0,
+    "large": 18.0,
+    "x-large": 24.0,
+    "xx-large": 32.0,
+    "xxx-large": 48.0,
+}
+
+
 def parse_font_size_px(
     font_size: str,
     *,
     rem_px: float = 16.0,
     em_px: float = 16.0,
 ) -> float | None:
-    """Convert common CSS font-size units (px, pt, rem, em) into pixels."""
+    """Convert CSS font-size values (px, pt, pc, in, cm, mm, q, rem, em, %, keywords, calc/min/max/clamp) into pixels."""
+    cleaned = _IMPORTANT_RE.sub("", font_size.strip()).strip().lower()
+    if not cleaned:
+        return None
+    if cleaned in _FONT_SIZE_KEYWORDS:
+        return _FONT_SIZE_KEYWORDS[cleaned]
+    if cleaned == "smaller":
+        return em_px / 1.2
+    if cleaned == "larger":
+        return em_px * 1.2
+    if cleaned.endswith("%"):
+        try:
+            pct = float(cleaned[:-1])
+        except ValueError:
+            return None
+        return em_px * (pct / 100.0) if pct >= 0.0 else None
     return parse_css_length_px(font_size, rem_px=rem_px, em_px=em_px)
+
+
+def _is_font_size_token(tok: str) -> bool:
+    low = tok.strip().lower()
+    if not low:
+        return False
+    if low in _FONT_SIZE_KEYWORDS or low in {"smaller", "larger"}:
+        return True
+    if low.endswith("%") or low.startswith(("calc(", "min(", "max(", "clamp(")):
+        return parse_font_size_px(low) is not None
+    m = _LENGTH_RE.match(low)
+    return bool(m and m.group(2) is not None)
+
+
+def parse_font_shorthand(font_value: str) -> tuple[str | None, str | None]:
+    """Extract (font_weight, font_size) from a CSS font shorthand declaration."""
+    cleaned = _IMPORTANT_RE.sub("", font_value.strip()).strip()
+    if not cleaned:
+        return None, None
+    tokens = split_css_tokens(cleaned)
+    size_tok: str | None = None
+    weight_tok: str | None = None
+    for idx, tok in enumerate(tokens):
+        low = tok.lower()
+        base_tok = tok.split("/", 1)[0].strip() if "/" in tok and not low.startswith(("calc(", "min(", "max(", "clamp(")) else tok
+        if _is_font_size_token(base_tok):
+            size_tok = base_tok
+            for prev in tokens[:idx]:
+                pl = prev.lower()
+                if pl in {"bold", "bolder", "lighter"} or re.fullmatch(r"[1-9]\d{2}|1000", pl):
+                    weight_tok = prev
+            break
+    return weight_tok, size_tok
+
+
+def suggest_accessible_foreground(
+    fg: RGBA,
+    bg: RGBA,
+    target_ratio: float = 4.5,
+) -> RGBA | None:
+    """Suggest the closest foreground color (darkened or lightened) meeting target_ratio against bg."""
+    eff_bg = composite_over(bg, WHITE) if bg.a < 1.0 else bg
+    eff_fg = composite_over(fg, eff_bg) if fg.a < 1.0 else fg
+    if contrast_ratio(eff_fg, eff_bg) >= target_ratio:
+        return RGBA(eff_fg.r, eff_fg.g, eff_fg.b, 1.0)
+
+    def _search(anchor: RGBA) -> tuple[RGBA, float] | None:
+        lo, hi = 0.0, 1.0
+        best: RGBA | None = None
+        for _ in range(24):
+            mid = (lo + hi) * 0.5
+            cand = RGBA(
+                _clamp_byte(eff_fg.r + (anchor.r - eff_fg.r) * mid),
+                _clamp_byte(eff_fg.g + (anchor.g - eff_fg.g) * mid),
+                _clamp_byte(eff_fg.b + (anchor.b - eff_fg.b) * mid),
+                1.0,
+            )
+            if contrast_ratio(cand, eff_bg) >= target_ratio:
+                best = cand
+                hi = mid
+            else:
+                lo = mid
+        if best is None:
+            return None
+        dist = math.sqrt((best.r - eff_fg.r) ** 2 + (best.g - eff_fg.g) ** 2 + (best.b - eff_fg.b) ** 2)
+        return best, dist
+
+    candidates = [res for res in (_search(BLACK), _search(WHITE)) if res is not None]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[1])
+    return candidates[0][0]
 
 
 def parse_padding_px(
