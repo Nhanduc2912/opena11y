@@ -52,6 +52,10 @@ _VUE_EVENT_ATTR_RE = re.compile(
     r"(?<!\S)(?:v-on:|@)(click|keydown|keyup|keypress)(?:\.[a-zA-Z0-9_-]+)*\s*=\s*(['\"])(.*?)\2",
     re.IGNORECASE | re.DOTALL,
 )
+_VUE_TEXT_DIRECTIVE_TAG_RE = re.compile(
+    r"<([a-zA-Z][a-zA-Z0-9-]*)(\s+[^>]*?(?<![a-zA-Z0-9_:-])(?:v-text|v-html)\s*=\s*(?:\"[^\"]*\"|'[^']*')[^>]*?)(?<!/)>",
+    re.IGNORECASE | re.DOTALL,
+)
 _VUE_INTERPOLATION_RE = re.compile(r"\{\{.*?\}\}", re.DOTALL)
 _SVELTE_SCRIPT_RE = re.compile(r"<script(?:\s[^>]*)?>.*?</script\s*>", re.IGNORECASE | re.DOTALL)
 _ASTRO_FRONTMATTER_RE = re.compile(r"\A[ \t]*---[ \t]*\r?\n.*?\r?\n---(?=[ \t]*(?:\r?\n|$))", re.DOTALL)
@@ -139,6 +143,7 @@ def _extract_vue_template(source: str) -> str:
 
     normalized = _VUE_BIND_ATTR_RE.sub(_replace_bind, inner)
     normalized = _VUE_EVENT_ATTR_RE.sub(_replace_event, normalized)
+    normalized = _VUE_TEXT_DIRECTIVE_TAG_RE.sub(r"<\1\2>dynamic", normalized)
     normalized = _VUE_INTERPOLATION_RE.sub(
         lambda m: "dynamic" + _preserve_newlines(m.group(0)),
         normalized,
@@ -168,6 +173,10 @@ _JSX_STYLE_PROP_MAP: dict[str, tuple[str, bool]] = {
     "outlineWidth": ("outline-width", True),
     "boxShadow": ("box-shadow", False),
     "textDecoration": ("text-decoration", False),
+    "textDecorationLine": ("text-decoration-line", False),
+    "lineHeight": ("line-height", False),
+    "letterSpacing": ("letter-spacing", True),
+    "wordSpacing": ("word-spacing", True),
     "overflow": ("overflow", False),
     "clipPath": ("clip-path", False),
 }
@@ -549,7 +558,11 @@ def _extract_svelte_html(source: str) -> str:
             expr, next_i = _read_braced_expr(stripped_scripts, i)
             stripped = expr.strip()
             newlines = _preserve_newlines(expr)
-            if not stripped or stripped[0] in ("#", ":", "/", "@"):
+            if not stripped:
+                out.append(newlines)
+            elif stripped.lower().startswith("@html"):
+                out.append(f"dynamic{newlines}")
+            elif stripped[0] in ("#", ":", "/", "@"):
                 out.append(newlines)
             else:
                 out.append(f"dynamic{newlines}")
@@ -616,9 +629,11 @@ def _extract_jsx_html(source: str) -> str:
                     self_closing = raw_inner.rstrip().endswith("/")
                     if self_closing:
                         raw_inner = raw_inner.rstrip()[:-1]
+                    injects_html = bool(re.search(r"(?<![a-zA-Z0-9_:-])dangerouslySetInnerHTML\s*=", raw_inner))
                     norm_attrs = _normalize_jsx_attrs(raw_inner)
                     suffix = "/>" if self_closing else ">"
-                    out.append(f"<{tag_name}{norm_attrs}{suffix}")
+                    injected = "dynamic" if (injects_html and not self_closing) else ""
+                    out.append(f"<{tag_name}{norm_attrs}{suffix}{injected}")
                     if not self_closing:
                         tag_depth += 1
                     i = j + 1

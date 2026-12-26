@@ -242,6 +242,21 @@ class ScannerAndFixerTests(unittest.TestCase):
         self.assertNotIn("aria-hidden", fixed)
         self.assertEqual(scan_path(doc).total_issues, 0)
 
+    def test_fixer_unlocks_inline_text_spacing(self) -> None:
+        doc = self.root / "spacing.html"
+        doc.write_text(
+            '<html lang="en"><head><title>Spacing</title></head>'
+            '<body><main>'
+            '<p style="line-height: 1.2 !important; letter-spacing: 0.02em !important; color: #111111;">Text</p>'
+            '</main></body></html>',
+            encoding="utf-8",
+        )
+        changes = fix_path(doc, apply=True)
+        self.assertEqual([c.rule_id for c in changes], ["avoid-inline-spacing"])
+        fixed = doc.read_text(encoding="utf-8")
+        self.assertIn('style="line-height: 1.2; letter-spacing: 0.02em; color: #111111;"', fixed)
+        self.assertEqual(scan_path(doc).total_issues, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

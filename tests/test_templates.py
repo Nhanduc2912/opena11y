@@ -347,6 +347,42 @@ class TemplateAdapterTests(unittest.TestCase):
         )
         self.assertEqual(scan_file(astro_good).issues, [])
 
+    def test_html_injection_directives_and_jsx_spacing_styles(self) -> None:
+        tsx = self.root / "HtmlContent.tsx"
+        tsx.write_text(
+            "export function HtmlContent({ markup }: { markup: string }) {\n"
+            "  return (\n"
+            "    <div>\n"
+            "      <h1 dangerouslySetInnerHTML={{ __html: markup }}></h1>\n"
+            "      <p style={{ lineHeight: '1.2 !important' }}>Locked</p>\n"
+            "    </div>\n"
+            "  );\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tsx_report = scan_file(tsx)
+        self.assertEqual([(i.rule_id, i.line) for i in tsx_report.issues], [("avoid-inline-spacing", 5)])
+
+        vue = self.root / "HtmlContent.vue"
+        vue.write_text(
+            "<template>\n"
+            "  <div>\n"
+            "    <h1 v-text=\"title\"></h1>\n"
+            "    <button type=\"button\" v-html=\"icon\"></button>\n"
+            "  </div>\n"
+            "</template>\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(scan_file(vue).issues, [])
+
+        svelte = self.root / "HtmlContent.svelte"
+        svelte.write_text(
+            "<script>export let headingHtml = '';</script>\n"
+            "<h1>{@html headingHtml}</h1>\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(scan_file(svelte).issues, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,17 @@ from opena11y.models import FileFixPreview, FixChange
 from opena11y.scanner import collect_html_files
 
 
+AUTO_FIXABLE_RULES: frozenset[str] = frozenset({
+    "html-lang",
+    "html-lang-valid",
+    "meta-viewport-zoom",
+    "img-alt",
+    "table-headers",
+    "media-autoplay",
+    "aria-hidden-body",
+    "avoid-inline-spacing",
+})
+
 _BCP47_TAG_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$")
 _HTML_TAG_RE = re.compile(r"<html([^>]*)>", re.IGNORECASE)
 _LANG_ATTR_RE = re.compile(r"(?<![a-zA-Z0-9_:-])lang\s*=\s*(['\"])(.*?)\1", re.IGNORECASE | re.DOTALL)
@@ -39,6 +50,18 @@ _VIEWPORT_META_RE = re.compile(
 _CONTENT_ATTR_RE = re.compile(
     r"((?<![a-zA-Z0-9_:-])content\s*=\s*)(['\"])(.*?)\2",
     re.IGNORECASE | re.DOTALL,
+)
+_START_TAG_WITH_STYLE_RE = re.compile(
+    r"<([a-zA-Z][a-zA-Z0-9:-]*)\b([^>]*?(?<![a-zA-Z0-9_:-])style\s*=\s*(['\"])(.*?)\3[^>]*)>",
+    re.IGNORECASE | re.DOTALL,
+)
+_STYLE_ATTR_RE = re.compile(
+    r"((?<![a-zA-Z0-9_:-])style\s*=\s*)(['\"])(.*?)\2",
+    re.IGNORECASE | re.DOTALL,
+)
+_INLINE_SPACING_IMPORTANT_RE = re.compile(
+    r"((?<![a-zA-Z0-9_-])(?:line-height|letter-spacing|word-spacing)\s*:[^;]*?)\s*!important\b",
+    re.IGNORECASE,
 )
 def _is_bad_zoom_directive(part: str) -> bool:
     cleaned = part.strip().lower().replace(" ", "")
@@ -222,6 +245,36 @@ def fix_html_text(
 
     if "aria-hidden-body" not in disabled:
         updated = _BODY_ARIA_HIDDEN_RE.sub(_fix_body_aria_hidden, updated, count=1)
+
+    def _fix_inline_spacing(match: re.Match[str]) -> str:
+        tag_name = match.group(1)
+        if tag_name.lower() in {"script", "style"}:
+            return match.group(0)
+        attrs = match.group(2)
+        style_m = _STYLE_ATTR_RE.search(attrs)
+        if not style_m:
+            return match.group(0)
+        orig_style = style_m.group(3)
+        cleaned_style, sub_count = _INLINE_SPACING_IMPORTANT_RE.subn(r"\1", orig_style)
+        if sub_count == 0 or cleaned_style == orig_style:
+            return match.group(0)
+        line = updated[: match.start()].count("\n") + 1
+        changes.append(FixChange(
+            file_path=file_path,
+            rule_id="avoid-inline-spacing",
+            line=line,
+            description="Removed !important from inline text-spacing properties so users can adjust spacing.",
+        ))
+        quote = style_m.group(2)
+        new_attrs = (
+            attrs[: style_m.start()]
+            + f"{style_m.group(1)}{quote}{cleaned_style}{quote}"
+            + attrs[style_m.end() :]
+        )
+        return f"<{tag_name}{new_attrs}>"
+
+    if "avoid-inline-spacing" not in disabled:
+        updated = _START_TAG_WITH_STYLE_RE.sub(_fix_inline_spacing, updated)
     return updated, changes
 
 
