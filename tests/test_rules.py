@@ -836,7 +836,7 @@ class RuleEngineTests(unittest.TestCase):
         from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
 
         self.assertEqual(set(RULES_REGISTRY.keys()), set(ALL_RULE_CHECKS.keys()))
-        self.assertEqual(len(RULES_REGISTRY), 60)
+        self.assertGreaterEqual(len(RULES_REGISTRY), 60)
 
         bad_html = """<!DOCTYPE html>
         <html lang="en">
@@ -940,6 +940,85 @@ class RuleEngineTests(unittest.TestCase):
                 ("target-size", 23),
             ],
         )
+
+    def test_phase12_wcag_rules(self) -> None:
+        from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
+
+        self.assertEqual(set(RULES_REGISTRY.keys()), set(ALL_RULE_CHECKS.keys()))
+        self.assertEqual(len(RULES_REGISTRY), 67)
+
+        bad_html = """<!DOCTYPE html>
+        <html lang="en-US" xml:lang="fr">
+        <head>
+          <title>Phase 12 Rules</title>
+          <style>
+            .plain-link { color: #1e3a8a; text-decoration: none; }
+            .nav-link { color: #1e3a8a; text-decoration: none; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <p style="line-height: 1.2 !important; letter-spacing: 0 !important;">Locked spacing</p>
+            <div aria-roledescription="carousel slide">Generic roledescription</div>
+            <div role="presentation" aria-roledescription="card">Presentational roledescription</div>
+            <div role="slider" aria-label="Zoom" aria-valuemin="10" aria-valuemax="5" aria-valuenow="8"></div>
+            <div role="progressbar" aria-label="Upload" aria-valuemin="0" aria-valuemax="100" aria-valuenow="120"></div>
+            <div role="listbox" aria-label="Fruits" aria-activedescendant="opt-1">
+              <div id="opt-1" role="option" aria-selected="true">Apple</div>
+            </div>
+            <label for="fruit-sel">Fruit</label>
+            <select id="fruit-sel">
+              <optgroup>
+                <option>Apple</option>
+              </optgroup>
+            </select>
+            <p>Read our <a href="/terms" class="plain-link">terms of service</a> carefully.</p>
+            <ul>
+              <li><a href="/home" class="nav-link">Home</a></li>
+            </ul>
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("html-xml-lang-mismatch"), 1)
+        self.assertEqual(found.count("avoid-inline-spacing"), 1)
+        self.assertEqual(found.count("aria-roledescription"), 2)
+        self.assertEqual(found.count("aria-numeric-range"), 2)
+        self.assertEqual(found.count("aria-activedescendant-has-tabindex"), 1)
+        self.assertEqual(found.count("optgroup-label"), 1)
+        self.assertEqual(found.count("link-in-text-block"), 1)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en-US" xml:lang="en">
+        <head>
+          <title>Phase 12 Pass</title>
+          <style>
+            .bordered-link { color: #1e3a8a; text-decoration: none; border-bottom: 2px solid currentcolor; }
+            .contrast-link { color: #0369a1; text-decoration: none; }
+            .bold-link { color: #1e40af; text-decoration: none; font-weight: 700; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <p style="line-height: 1.5; letter-spacing: 0.02em;">Flexible text spacing</p>
+            <section aria-label="Featured" aria-roledescription="carousel">
+              <div role="button" tabindex="0" aria-roledescription="slide trigger">Next</div>
+            </section>
+            <div role="slider" aria-label="Volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50"></div>
+            <div role="listbox" tabindex="0" aria-label="Colors" aria-activedescendant="c1">
+              <div id="c1" role="option" aria-selected="true">Blue</div>
+            </div>
+            <label for="color-sel">Color</label>
+            <select id="color-sel">
+              <optgroup label="Primary">
+                <option>Red</option>
+              </optgroup>
+            </select>
+            <p>Read <a href="/a" class="bordered-link">guide A</a>, <a href="/b" class="bold-link">guide B</a>, or <a href="/c" class="contrast-link">guide C</a>.</p>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
 
 
 if __name__ == "__main__":

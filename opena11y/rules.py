@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 from typing import Callable
@@ -14,6 +15,7 @@ from opena11y.contrast import (
     composite_over,
     contrast_ratio,
     extract_css_variables,
+    is_bold_weight,
     is_important_value,
     is_large_text,
     load_stylesheet_file,
@@ -624,6 +626,62 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         severity=Severity.SERIOUS,
         description="Containers with overflow scroll/auto and no focusable element cannot be scrolled using the keyboard.",
         suggestion="Add tabindex=\"0\" (and a landmark/region label) or ensure a focusable control is inside the scrollable container.",
+    ),
+    "html-xml-lang-mismatch": RuleInfo(
+        rule_id="html-xml-lang-mismatch",
+        title="<html> lang and xml:lang primary language subtags must match",
+        wcag="3.1.1 (Level A)",
+        severity=Severity.MODERATE,
+        description="Conflicting lang and xml:lang attributes on <html> confuse assistive technologies about the document language.",
+        suggestion="Ensure lang and xml:lang share the same primary language subtag (e.g. lang=\"en\" xml:lang=\"en\").",
+    ),
+    "avoid-inline-spacing": RuleInfo(
+        rule_id="avoid-inline-spacing",
+        title="Inline styles must not lock text spacing with !important",
+        wcag="1.4.12 (Level AA)",
+        severity=Severity.SERIOUS,
+        description="Using !important on inline line-height, letter-spacing, or word-spacing prevents users from adjusting text spacing.",
+        suggestion="Remove !important from inline line-height, letter-spacing, and word-spacing declarations.",
+    ),
+    "aria-roledescription": RuleInfo(
+        rule_id="aria-roledescription",
+        title="aria-roledescription must only be used on elements with a valid role",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.MODERATE,
+        description="Setting aria-roledescription on generic or presentational elements has no meaningful base role for screen readers.",
+        suggestion="Add an appropriate semantic element or WAI-ARIA role, or remove aria-roledescription.",
+    ),
+    "aria-numeric-range": RuleInfo(
+        rule_id="aria-numeric-range",
+        title="ARIA range widget values must be valid and within min/max bounds",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Invalid or out-of-bounds aria-valuenow, aria-valuemin, or aria-valuemax values mislead assistive technologies.",
+        suggestion="Provide finite numeric values where aria-valuemin <= aria-valuenow <= aria-valuemax.",
+    ),
+    "aria-activedescendant-has-tabindex": RuleInfo(
+        rule_id="aria-activedescendant-has-tabindex",
+        title="Elements with aria-activedescendant must be focusable",
+        wcag="2.1.1 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Composite widgets using aria-activedescendant cannot be operated via keyboard unless the host element is focusable.",
+        suggestion="Add tabindex=\"0\" (or tabindex=\"-1\" for programmatically focused popups) or use a natively focusable element.",
+    ),
+    "optgroup-label": RuleInfo(
+        rule_id="optgroup-label",
+        title="<optgroup> elements must have a non-empty label attribute",
+        wcag="1.3.1 / 4.1.2 (Level A)",
+        severity=Severity.MODERATE,
+        description="Option groups inside <select> without a label attribute cannot be announced to screen-reader users.",
+        suggestion="Add a descriptive label=\"...\" attribute to <optgroup>.",
+    ),
+    "link-in-text-block": RuleInfo(
+        rule_id="link-in-text-block",
+        title="Links in text blocks must be visually distinguishable without color alone",
+        wcag="1.4.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Removing underlines from inline links without adding another visual cue or >= 3:1 contrast against surrounding text fails low-vision users.",
+        suggestion="Keep text-decoration: underline, add a border/outline/bold cue, or ensure >= 3.0:1 contrast with surrounding text.",
     ),
 }
 
@@ -3549,6 +3607,344 @@ def check_scrollable_region_focusable(root: HtmlNode, file_path: str, lines: lis
     return issues
 
 
+def check_html_xml_lang_mismatch(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "html":
+            continue
+        lang = (node.attr("lang") or "").strip()
+        xml_lang = (node.attr("xml:lang") or "").strip()
+        if not lang or not xml_lang or "dynamic" in {lang.lower(), xml_lang.lower()}:
+            continue
+        lang_primary = re.split(r"[-_]", lang, maxsplit=1)[0].lower()
+        xml_primary = re.split(r"[-_]", xml_lang, maxsplit=1)[0].lower()
+        if lang_primary and xml_primary and lang_primary != xml_primary:
+            issues.append(_make_issue(
+                "html-xml-lang-mismatch",
+                f"<html> lang='{lang}' does not match xml:lang='{xml_lang}'.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+_INLINE_TEXT_SPACING_PROPS = frozenset({"line-height", "letter-spacing", "word-spacing"})
+
+
+def check_avoid_inline_spacing(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or node.tag in {"head", "script", "style", "template", "svg"} or _is_hidden_subtree(node):
+            continue
+        inline = node.attr("style")
+        if not inline:
+            continue
+        decls = parse_declarations(inline)
+        locked = [prop for prop in sorted(_INLINE_TEXT_SPACING_PROPS) if prop in decls and is_important_value(decls[prop])]
+        if locked:
+            issues.append(_make_issue(
+                "avoid-inline-spacing",
+                f"Inline style on <{node.tag}> locks {', '.join(locked)} with !important, blocking user text-spacing overrides.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+_IMPLICIT_ROLE_TAGS: frozenset[str] = frozenset({
+    "article", "aside", "button", "datalist", "details", "dialog", "fieldset",
+    "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr",
+    "img", "li", "main", "math", "menu", "meter", "nav", "ol", "optgroup",
+    "option", "output", "progress", "search", "select", "summary", "svg",
+    "table", "tbody", "td", "textarea", "tfoot", "th", "thead", "tr", "ul",
+})
+
+
+def _has_semantic_role_for_roledescription(node: HtmlNode, id_map: dict[str, HtmlNode]) -> bool:
+    role = _primary_role(node)
+    if role:
+        return role not in {"presentation", "none", "generic"} and role in VALID_ARIA_ROLES
+    if node.tag in _IMPLICIT_ROLE_TAGS:
+        return True
+    if node.tag in {"a", "area"} and node.has_attr("href"):
+        return True
+    if node.tag == "input":
+        return (node.attr("type") or "text").strip().lower() != "hidden"
+    if node.tag in {"section", "form"}:
+        return bool(_landmark_label(node, id_map))
+    return False
+
+
+def check_aria_roledescription(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    id_map = _build_id_map(root)
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        raw_desc = (node.attr("aria-roledescription") or "").strip()
+        if not raw_desc or raw_desc.lower() == "dynamic":
+            continue
+        if not _has_semantic_role_for_roledescription(node, id_map):
+            issues.append(_make_issue(
+                "aria-roledescription",
+                f"aria-roledescription='{raw_desc}' on <{node.tag}> requires a valid explicit or implicit ARIA role.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+_NUMERIC_RANGE_ROLES: frozenset[str] = frozenset({"slider", "spinbutton", "scrollbar", "progressbar", "meter"})
+
+
+def _parse_finite_float(raw: str) -> float | None:
+    try:
+        val = float(raw)
+    except ValueError:
+        return None
+    return val if math.isfinite(val) else None
+
+
+def check_aria_numeric_range(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if _is_hidden_subtree(node):
+            continue
+        role = _primary_role(node)
+        is_range_input = node.tag == "input" and (node.attr("type") or "").strip().lower() == "range"
+        is_target = role in _NUMERIC_RANGE_ROLES or node.tag in {"meter", "progress"} or is_range_input
+        if not is_target:
+            continue
+
+        parsed: dict[str, float] = {}
+        bad_attr: str | None = None
+        for attr_name in ("aria-valuemin", "aria-valuenow", "aria-valuemax"):
+            if not node.has_attr(attr_name):
+                continue
+            raw_val = (node.attr(attr_name) or "").strip()
+            if not raw_val or raw_val.lower() == "dynamic":
+                continue
+            num = _parse_finite_float(raw_val)
+            if num is None:
+                bad_attr = f"{attr_name}='{raw_val}' is not a valid number"
+                break
+            parsed[attr_name] = num
+
+        if bad_attr is not None:
+            issues.append(_make_issue(
+                "aria-numeric-range",
+                f"<{node.tag}> {bad_attr}.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+            continue
+
+        vmin = parsed.get("aria-valuemin")
+        vnow = parsed.get("aria-valuenow")
+        vmax = parsed.get("aria-valuemax")
+        if vmin is not None and vmax is not None and vmin > vmax:
+            issues.append(_make_issue(
+                "aria-numeric-range",
+                f"<{node.tag}> has aria-valuemin={vmin:g} greater than aria-valuemax={vmax:g}.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+        elif vnow is not None and ((vmin is not None and vnow < vmin) or (vmax is not None and vnow > vmax)):
+            issues.append(_make_issue(
+                "aria-numeric-range",
+                f"<{node.tag}> aria-valuenow={vnow:g} is outside [{vmin if vmin is not None else '-inf'}, {vmax if vmax is not None else '+inf'}].",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_aria_activedescendant_has_tabindex(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        active = (node.attr("aria-activedescendant") or "").strip()
+        if not active:
+            continue
+        if _is_keyboard_focusable(node):
+            continue
+        raw_tab = (node.attr("tabindex") or "").strip().lower()
+        if raw_tab == "dynamic":
+            continue
+        if node.has_attr("tabindex"):
+            try:
+                if int(raw_tab) >= -1:
+                    continue
+            except ValueError:
+                pass
+        ce = (node.attr("contenteditable") or "").strip().lower()
+        if node.has_attr("contenteditable") and ce in {"", "true", "plaintext-only"}:
+            continue
+        issues.append(_make_issue(
+            "aria-activedescendant-has-tabindex",
+            f"<{node.tag}> uses aria-activedescendant without being focusable (add tabindex=\"0\" or \"-1\").",
+            file_path,
+            node.line,
+            node.column,
+            lines,
+        ))
+    return issues
+
+
+def check_optgroup_label(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "optgroup" or _is_hidden_subtree(node):
+            continue
+        if not (node.attr("label") or "").strip():
+            issues.append(_make_issue(
+                "optgroup-label",
+                "<optgroup> element is missing a non-empty label attribute.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+_TEXT_BLOCK_TAGS = frozenset({"p", "li", "td", "th", "blockquote", "dd", "figcaption"})
+
+
+def _text_block_ancestor(node: HtmlNode) -> HtmlNode | None:
+    curr = node.parent
+    while curr is not None and not curr.tag.startswith("#"):
+        if curr.tag in _TEXT_BLOCK_TAGS:
+            return curr
+        curr = curr.parent
+    return None
+
+
+def _has_non_color_link_cue(
+    link_decls: dict[str, str],
+    block_decls: dict[str, str],
+    link_bg: RGBA,
+    block_bg: RGBA,
+) -> bool:
+    for prop in ("border-bottom", "border-bottom-style", "border", "border-style", "outline", "outline-style"):
+        if prop in link_decls:
+            cleaned = _clean_css_val(link_decls[prop])
+            first_tok = cleaned.split()[0] if cleaned.split() else ""
+            if first_tok not in {"", "none", "0", "0px"}:
+                return True
+    if link_bg != block_bg:
+        return True
+    _, link_weight = _extract_font_props(link_decls)
+    _, block_weight = _extract_font_props(block_decls)
+    if is_bold_weight(link_weight) and not is_bold_weight(block_weight):
+        return True
+    return False
+
+
+def check_link_in_text_block(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    candidates = [
+        n for n in root.walk()
+        if n.tag == "a" and n.has_attr("href") and not _is_hidden_subtree(n) and _text_block_ancestor(n) is not None
+    ]
+    if not candidates:
+        return []
+
+    sheet_rules = _collect_stylesheet_rules(root, file_path)
+    root_vars = collect_root_variables(sheet_rules)
+    node_visual: dict[int, tuple[dict[str, str], RGBA, RGBA, bool]] = {}
+
+    def _visit(
+        node: HtmlNode,
+        inherited_fg: RGBA,
+        inherited_bg: RGBA,
+        inherited_vars: dict[str, str],
+        inherited_hidden: bool,
+    ) -> None:
+        if node.tag in {"head", "script", "style", "noscript", "template", "svg"} or _is_hidden_node(node):
+            return
+        raw_decls = _node_css_declarations(node, sheet_rules)
+        local_vars = extract_css_variables(raw_decls)
+        node_vars = {**inherited_vars, **local_vars} if local_vars else inherited_vars
+        decls = resolve_declarations_vars(raw_decls, node_vars)
+        if _clean_css_val(decls.get("display", "")) == "none":
+            return
+        vis_hidden = inherited_hidden
+        if "visibility" in decls:
+            vis = _clean_css_val(decls["visibility"])
+            if vis in {"hidden", "collapse"}:
+                vis_hidden = True
+            elif vis == "visible":
+                vis_hidden = False
+
+        fg = inherited_fg
+        if "color" in decls:
+            parsed_fg = parse_color(decls["color"], current_color=inherited_fg)
+            if parsed_fg is not None:
+                fg = parsed_fg
+        bg = inherited_bg
+        if "background-color" in decls:
+            parsed_bg = parse_color(decls["background-color"], current_color=fg)
+            if parsed_bg is not None and parsed_bg.a > 0.0:
+                bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
+        elif "background" in decls:
+            parsed_bg = parse_background_color(decls["background"], current_color=fg)
+            if parsed_bg is not None and parsed_bg.a > 0.0:
+                bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
+
+        node_visual[id(node)] = (decls, fg, bg, vis_hidden)
+        for child in node.children:
+            _visit(child, fg, bg, node_vars, vis_hidden)
+
+    _visit(root, BLACK, WHITE, root_vars, False)
+
+    issues: list[Issue] = []
+    for link in candidates:
+        link_info = node_visual.get(id(link))
+        block = _text_block_ancestor(link)
+        block_info = node_visual.get(id(block)) if block is not None else None
+        if link_info is None or block_info is None:
+            continue
+        link_decls, link_fg, link_bg, link_vis_hidden = link_info
+        block_decls, block_fg, block_bg, _ = block_info
+        if link_vis_hidden:
+            continue
+        link_text = link.full_text()
+        block_text = block.full_text() if block is not None else ""
+        if not link_text or len(block_text) <= len(link_text) + 1:
+            continue
+
+        td_val = _clean_css_val(link_decls.get("text-decoration-line") or link_decls.get("text-decoration") or "")
+        td_tokens = td_val.split()
+        if "none" not in td_tokens or "underline" in td_tokens:
+            continue
+        if _has_non_color_link_cue(link_decls, block_decls, link_bg, block_bg):
+            continue
+        if contrast_ratio(link_fg, block_fg) >= 3.0:
+            continue
+        issues.append(_make_issue(
+            "link-in-text-block",
+            "Inline <a> link removes underline without another visual indicator or >= 3.0:1 contrast against surrounding text.",
+            file_path,
+            link.line,
+            link.column,
+            lines,
+        ))
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
     "html-lang-valid": check_html_lang_valid,
@@ -3605,6 +4001,13 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "aria-tooltip-name": check_aria_tooltip_name,
     "image-redundant-alt": check_image_redundant_alt,
     "scrollable-region-focusable": check_scrollable_region_focusable,
+    "html-xml-lang-mismatch": check_html_xml_lang_mismatch,
+    "avoid-inline-spacing": check_avoid_inline_spacing,
+    "aria-roledescription": check_aria_roledescription,
+    "aria-numeric-range": check_aria_numeric_range,
+    "aria-activedescendant-has-tabindex": check_aria_activedescendant_has_tabindex,
+    "optgroup-label": check_optgroup_label,
+    "link-in-text-block": check_link_in_text_block,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,
