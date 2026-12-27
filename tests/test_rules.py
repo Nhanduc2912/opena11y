@@ -945,7 +945,7 @@ class RuleEngineTests(unittest.TestCase):
         from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
 
         self.assertEqual(set(RULES_REGISTRY.keys()), set(ALL_RULE_CHECKS.keys()))
-        self.assertEqual(len(RULES_REGISTRY), 67)
+        self.assertGreaterEqual(len(RULES_REGISTRY), 67)
 
         bad_html = """<!DOCTYPE html>
         <html lang="en-US" xml:lang="fr">
@@ -1055,6 +1055,70 @@ class RuleEngineTests(unittest.TestCase):
                 [(i.rule_id, i.line) for i in issues],
                 [("focus-appearance", 5), ("color-contrast", 16)],
             )
+
+    def test_phase13_wcag_rules(self) -> None:
+        from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
+
+        self.assertEqual(set(RULES_REGISTRY.keys()), set(ALL_RULE_CHECKS.keys()))
+        self.assertEqual(len(RULES_REGISTRY), 74)
+
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 13 Rules</title></head>
+        <body>
+          <main>
+            <table>
+              <tr><th scope="col">Name</th><td scope="col">Bad td scope</td></tr>
+            </table>
+            <label for="email">Email</label>
+            <label for="email">Secondary email label</label>
+            <input id="email" type="email">
+            <label for="empty-lbl"></label>
+            <input id="empty-lbl" type="text">
+            <iframe src="https://example.org/a" title="Widget"></iframe>
+            <iframe src="https://example.org/b" aria-label=" widget "></iframe>
+            <section aria-modal="true" aria-label="Promo">Not a dialog</section>
+            <img src="hero.png" alt="hero.png">
+            <img src="photo.jpg" alt="Photo">
+            <div role="heading" aria-level="0">Invalid heading level</div>
+            <div role="cell">Orphan cell</div>
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("table-scope-attr"), 1)
+        self.assertEqual(found.count("form-field-multiple-labels"), 1)
+        self.assertEqual(found.count("label-empty"), 1)
+        self.assertEqual(found.count("iframe-unique-name"), 1)
+        self.assertEqual(found.count("aria-modal-dialog"), 1)
+        self.assertEqual(found.count("img-alt-placeholder"), 2)
+        self.assertEqual(found.count("aria-level-valid"), 1)
+        self.assertEqual(found.count("aria-required-parent"), 1)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 13 Pass</title></head>
+        <body>
+          <main>
+            <table>
+              <tr><th scope="col">Name</th><th scope="col">Role</th></tr>
+              <tr><td>Ada</td><td>Maintainer</td></tr>
+            </table>
+            <label for="email-ok">Email</label>
+            <input id="email-ok" type="email" aria-describedby="email-hint">
+            <span id="email-hint">We never share your email.</span>
+            <iframe src="https://example.org/a" title="Community calendar"></iframe>
+            <iframe src="https://example.org/b" title="Live donation feed"></iframe>
+            <div role="dialog" aria-modal="true" aria-label="Confirm action"><p>Confirm</p></div>
+            <dialog aria-modal="true" aria-label="Settings"><p>Options</p></dialog>
+            <img src="hero.png" alt="Volunteers organizing community pantry shelves">
+            <img src="divider.png" alt="">
+            <div role="heading" aria-level="2">Section heading</div>
+            <div role="table"><div role="row"><div role="cell">Valid cell</div></div></div>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
 
 
 if __name__ == "__main__":

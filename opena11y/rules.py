@@ -684,6 +684,62 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="Removing underlines from inline links without adding another visual cue or >= 3:1 contrast against surrounding text fails low-vision users.",
         suggestion="Keep text-decoration: underline, add a border/outline/bold cue, or ensure >= 3.0:1 contrast with surrounding text.",
     ),
+    "table-scope-attr": RuleInfo(
+        rule_id="table-scope-attr",
+        title="scope attribute must only be used on <th> header cells",
+        wcag="1.3.1 (Level A)",
+        severity=Severity.MODERATE,
+        description="Using scope on <td> or non-header elements is invalid HTML and does not associate table headers for screen readers.",
+        suggestion="Move the scope attribute onto <th> elements or remove scope from <td>.",
+    ),
+    "form-field-multiple-labels": RuleInfo(
+        rule_id="form-field-multiple-labels",
+        title="Form controls must not have multiple <label for> elements",
+        wcag="1.3.1 / 4.1.2 (Level A)",
+        severity=Severity.MODERATE,
+        description="Multiple <label> elements referencing the same form control id cause inconsistent accessible names across assistive tech.",
+        suggestion="Use a single <label for=\"...\"> per control and reference supplementary text via aria-describedby.",
+    ),
+    "iframe-unique-name": RuleInfo(
+        rule_id="iframe-unique-name",
+        title="Multiple <iframe> elements must have unique accessible names",
+        wcag="4.1.2 / 2.4.1 (Level A)",
+        severity=Severity.MODERATE,
+        description="Duplicate title or aria-label values on multiple <iframe> elements prevent screen-reader users from telling frames apart.",
+        suggestion="Give each <iframe> a distinct title or aria-label describing its specific content.",
+    ),
+    "aria-modal-dialog": RuleInfo(
+        rule_id="aria-modal-dialog",
+        title="aria-modal may only be used on dialog elements or roles",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.MODERATE,
+        description="Setting aria-modal on non-dialog elements conflicts with WAI-ARIA semantics and confuses assistive technology.",
+        suggestion="Use <dialog> or role=\"dialog\" / role=\"alertdialog\" with aria-modal, or remove aria-modal.",
+    ),
+    "label-empty": RuleInfo(
+        rule_id="label-empty",
+        title="<label> elements must contain discernible text",
+        wcag="1.3.1 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="An empty <label> fails to announce the purpose of its associated form control to screen-reader users.",
+        suggestion="Add descriptive visible text inside <label> (or an aria-label / inner image alt text).",
+    ),
+    "img-alt-placeholder": RuleInfo(
+        rule_id="img-alt-placeholder",
+        title="Image alt text must not be a filename or generic placeholder",
+        wcag="1.1.1 (Level A)",
+        severity=Severity.MODERATE,
+        description="Filenames (like 'photo.jpg') or placeholders (like 'image' or 'placeholder') fail to convey the image's meaning.",
+        suggestion="Replace the filename or placeholder with concise alt text describing the image's purpose (or alt=\"\" if decorative).",
+    ),
+    "aria-level-valid": RuleInfo(
+        rule_id="aria-level-valid",
+        title="aria-level must be a positive integer >= 1",
+        wcag="1.3.1 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Invalid or non-positive aria-level values break heading and tree hierarchy announcements in assistive technology.",
+        suggestion="Set aria-level to a positive integer starting at 1 (e.g., aria-level=\"2\").",
+    ),
 }
 
 
@@ -3199,6 +3255,7 @@ _REQUIRED_PARENT_RULES: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "menuitemradio": (frozenset({"menu", "menubar"}), frozenset()),
     "treeitem": (frozenset({"tree", "group"}), frozenset()),
     "row": (frozenset({"table", "grid", "treegrid", "rowgroup"}), frozenset({"table"})),
+    "cell": (frozenset({"row"}), frozenset({"tr"})),
     "gridcell": (frozenset({"row"}), frozenset({"tr"})),
     "columnheader": (frozenset({"row"}), frozenset({"tr"})),
     "rowheader": (frozenset({"row"}), frozenset({"tr"})),
@@ -3973,6 +4030,172 @@ def check_link_in_text_block(root: HtmlNode, file_path: str, lines: list[str]) -
     return issues
 
 
+def check_table_scope_attr(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        if node.has_attr("scope") and node.tag != "th":
+            issues.append(_make_issue(
+                "table-scope-attr",
+                f"<{node.tag}> uses invalid scope attribute; scope is only valid on <th> elements.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_form_field_multiple_labels(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    seen_for: dict[str, int] = {}
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "label" or _is_hidden_subtree(node):
+            continue
+        target_id = (node.attr("for") or "").strip()
+        if not target_id or target_id.lower() == "dynamic":
+            continue
+        if target_id in seen_for:
+            issues.append(_make_issue(
+                "form-field-multiple-labels",
+                f'Multiple <label for="{target_id}"> elements target the same control (first seen on line {seen_for[target_id]}).',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+        else:
+            seen_for[target_id] = node.line
+    return issues
+
+
+def check_iframe_unique_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    seen_names: dict[str, int] = {}
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "iframe" or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) in {"presentation", "none"}:
+            continue
+        raw_name = (node.attr("title") or "").strip() or (node.attr("aria-label") or "").strip()
+        if not raw_name or raw_name.lower() == "dynamic":
+            continue
+        norm_name = " ".join(raw_name.split()).casefold()
+        if norm_name in seen_names:
+            issues.append(_make_issue(
+                "iframe-unique-name",
+                f'<iframe> shares duplicate accessible name "{raw_name}" (first seen on line {seen_names[norm_name]}).',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+        else:
+            seen_names[norm_name] = node.line
+    return issues
+
+
+def check_aria_modal_dialog(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        if not node.has_attr("aria-modal"):
+            continue
+        raw_modal = (node.attr("aria-modal") or "").strip().lower()
+        if raw_modal == "dynamic":
+            continue
+        role = _primary_role(node)
+        if node.tag == "dialog" or role in {"dialog", "alertdialog"}:
+            continue
+        issues.append(_make_issue(
+            "aria-modal-dialog",
+            f'aria-modal="{raw_modal}" on <{node.tag}> requires <dialog> or role="dialog"/"alertdialog".',
+            file_path,
+            node.line,
+            node.column,
+            lines,
+        ))
+    return issues
+
+
+def check_label_empty(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "label" or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) in {"presentation", "none"}:
+            continue
+        if not _has_accessible_name(node):
+            issues.append(_make_issue(
+                "label-empty",
+                "<label> element has no discernible text or accessible name.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+_ALT_FILENAME_RE = re.compile(
+    r"^[^\s/\\]+\.(?:png|jpe?g|gif|webp|svg|bmp|ico|avif|tiff?)$",
+    re.IGNORECASE,
+)
+_ALT_PLACEHOLDER_WORDS = frozenset({
+    "image", "img", "photo", "picture", "graphic", "placeholder", "untitled", "alt",
+})
+
+
+def check_img_alt_placeholder(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if _is_hidden_subtree(node):
+            continue
+        is_image_input = node.tag == "input" and (node.attr("type") or "").strip().lower() == "image"
+        if node.tag != "img" and not is_image_input:
+            continue
+        if _primary_role(node) in {"presentation", "none"}:
+            continue
+        alt = (node.attr("alt") or "").strip()
+        if not alt or alt.lower() == "dynamic":
+            continue
+        if _ALT_FILENAME_RE.match(alt) or alt.casefold() in _ALT_PLACEHOLDER_WORDS:
+            issues.append(_make_issue(
+                "img-alt-placeholder",
+                f'<{node.tag}> alt="{alt}" appears to be a filename or generic placeholder instead of meaningful description.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_aria_level_valid(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        if not node.has_attr("aria-level"):
+            continue
+        raw = (node.attr("aria-level") or "").strip()
+        if raw.lower() == "dynamic":
+            continue
+        valid = bool(re.fullmatch(r"[+-]?\d+", raw)) and int(raw) >= 1
+        if not valid:
+            issues.append(_make_issue(
+                "aria-level-valid",
+                f"aria-level='{raw}' on <{node.tag}> must be a positive integer >= 1.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
     "html-lang-valid": check_html_lang_valid,
@@ -4036,6 +4259,13 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "aria-activedescendant-has-tabindex": check_aria_activedescendant_has_tabindex,
     "optgroup-label": check_optgroup_label,
     "link-in-text-block": check_link_in_text_block,
+    "table-scope-attr": check_table_scope_attr,
+    "form-field-multiple-labels": check_form_field_multiple_labels,
+    "iframe-unique-name": check_iframe_unique_name,
+    "aria-modal-dialog": check_aria_modal_dialog,
+    "label-empty": check_label_empty,
+    "img-alt-placeholder": check_img_alt_placeholder,
+    "aria-level-valid": check_aria_level_valid,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,
