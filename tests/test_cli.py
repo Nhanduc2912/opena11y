@@ -220,6 +220,54 @@ class CliTests(unittest.TestCase):
         self.assertTrue(all(item["fixable"] for item in fixable_items))
         self.assertTrue(any(item["rule_id"] == "avoid-inline-spacing" for item in fixable_items))
 
+        # WCAG AAA target check & suggestion
+        code_aaa_fail, out_aaa_json = self._run("contrast", "#64748b", "#ffffff", "--aaa", "--format", "json", "--check")
+        self.assertEqual(code_aaa_fail, 1)
+        aaa_payload = json.loads(out_aaa_json)
+        self.assertEqual(aaa_payload["target_ratio"], 7.0)
+        self.assertFalse(aaa_payload["passes_target"])
+        self.assertIsNotNone(aaa_payload["suggested_foreground"])
+
+    def test_scan_baseline_filters_existing_and_catches_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            page = root / "index.html"
+            page.write_text(
+                "<html lang='en'><head><title>Baseline</title></head>"
+                "<body><main><img src='a.png'></main></body></html>",
+                encoding="utf-8",
+            )
+            baseline_file = root / "baseline.json"
+            code_base, _ = self._run("scan", str(root), "--format", "json", "--fail-on", "none", "-o", str(baseline_file))
+            self.assertEqual(code_base, 0)
+
+            # Re-scan unchanged with baseline -> 0 new issues, exit 0 even with --fail-on critical
+            code_clean, out_clean = self._run("scan", str(root), "--baseline", str(baseline_file), "--fail-on", "critical", "--format", "json")
+            self.assertEqual(code_clean, 0)
+            self.assertEqual(json.loads(out_clean)["total_issues"], 0)
+
+            # Introduce a new issue while shifting existing line numbers -> only new issue reported
+            page.write_text(
+                "<!-- shifted line -->\n"
+                "<html lang='en'><head><title>Baseline</title></head>"
+                "<body><main>\n"
+                "  <img src='a.png'>\n"
+                "  <button></button>\n"
+                "</main></body></html>",
+                encoding="utf-8",
+            )
+            code_reg, out_reg = self._run("scan", str(root), "--baseline", str(baseline_file), "--fail-on", "critical", "--format", "json")
+            self.assertEqual(code_reg, 1)
+            reg_payload = json.loads(out_reg)
+            self.assertEqual(reg_payload["total_issues"], 1)
+            self.assertEqual(reg_payload["files"][0]["issues"][0]["rule_id"], "button-name")
+
+            bad_base = root / "bad.json"
+            bad_base.write_text("{not-valid-json", encoding="utf-8")
+            code_err, out_err = self._run("scan", str(root), "--baseline", str(bad_base))
+            self.assertEqual(code_err, 2)
+            self.assertIn("Error:", out_err)
+
 
 if __name__ == "__main__":
     unittest.main()

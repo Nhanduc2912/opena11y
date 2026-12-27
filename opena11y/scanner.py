@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Callable
 
@@ -80,6 +82,82 @@ def scan_file(
     )
 
 
+def _summarize_reports(reports: list[FileReport]) -> AuditSummary:
+    counts = {sev.value: 0 for sev in Severity}
+    total_issues = 0
+    for report in reports:
+        for issue in report.issues:
+            counts[issue.severity.value] += 1
+            total_issues += 1
+    avg_score = round(sum(r.score for r in reports) / len(reports)) if reports else 100
+    return AuditSummary(
+        files=reports,
+        total_issues=total_issues,
+        average_score=avg_score,
+        counts_by_severity=counts,
+    )
+
+
+def _issue_baseline_key(file_path: str, rule_id: str, message: str) -> tuple[str, str, str]:
+    norm_path = file_path.replace("\\", "/").lstrip("./")
+    return (norm_path, rule_id, message)
+
+
+def load_baseline(baseline_path: Path) -> Counter[tuple[str, str, str]]:
+    """Load issue keys from a saved OpenA11y JSON report for regression filtering."""
+    path_obj = Path(baseline_path)
+    if not path_obj.is_file():
+        raise FileNotFoundError(f"Baseline file not found: {path_obj}")
+    try:
+        raw = json.loads(path_obj.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid baseline JSON in {path_obj}: {exc}") from exc
+    if not isinstance(raw, dict) or not isinstance(raw.get("files"), list):
+        raise ValueError(f"Invalid baseline JSON structure in {path_obj}: expected an object with 'files' list.")
+
+    counts: Counter[tuple[str, str, str]] = Counter()
+    for file_entry in raw["files"]:
+        if not isinstance(file_entry, dict):
+            continue
+        file_path = file_entry.get("file_path")
+        issues = file_entry.get("issues")
+        if not isinstance(file_path, str) or not isinstance(issues, list):
+            continue
+        for issue in issues:
+            if not isinstance(issue, dict):
+                continue
+            rule_id = issue.get("rule_id")
+            message = issue.get("message")
+            if isinstance(rule_id, str) and isinstance(message, str):
+                counts[_issue_baseline_key(file_path, rule_id, message)] += 1
+    return counts
+
+
+def filter_summary_against_baseline(
+    summary: AuditSummary,
+    baseline_counts: Counter[tuple[str, str, str]],
+) -> AuditSummary:
+    """Return a new AuditSummary containing only issues not present in baseline_counts."""
+    remaining = Counter(baseline_counts)
+    filtered_reports: list[FileReport] = []
+    for report in summary.files:
+        kept_issues = []
+        for issue in report.issues:
+            key = _issue_baseline_key(report.file_path, issue.rule_id, issue.message)
+            if remaining[key] > 0:
+                remaining[key] -= 1
+            else:
+                kept_issues.append(issue)
+        filtered_reports.append(
+            FileReport(
+                file_path=report.file_path,
+                issues=kept_issues,
+                score=calculate_score(kept_issues),
+            )
+        )
+    return _summarize_reports(filtered_reports)
+
+
 def scan_path(
     target: Path,
     config: OpenA11yConfig | None = None,
@@ -106,19 +184,7 @@ def scan_path(
         include_templates=scan_templates,
     )
     reports = [scan_file(f, disabled_rules=merged_disabled) for f in files]
-    counts = {sev.value: 0 for sev in Severity}
-    total_issues = 0
-    for report in reports:
-        for issue in report.issues:
-            counts[issue.severity.value] += 1
-            total_issues += 1
-    avg_score = round(sum(r.score for r in reports) / len(reports)) if reports else 100
-    return AuditSummary(
-        files=reports,
-        total_issues=total_issues,
-        average_score=avg_score,
-        counts_by_severity=counts,
-    )
+    return _summarize_reports(reports)
 
 
 def collect_watch_snapshot(

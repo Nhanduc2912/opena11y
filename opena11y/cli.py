@@ -33,7 +33,7 @@ from opena11y.reporters import (
     format_text,
 )
 from opena11y.rules import RULES_REGISTRY
-from opena11y.scanner import scan_path, watch_path
+from opena11y.scanner import filter_summary_against_baseline, load_baseline, scan_path, watch_path
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -99,6 +99,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="PATTERN",
         help="Ignore files matching glob pattern (can be repeated).",
+    )
+    scan_cmd.add_argument(
+        "--baseline",
+        type=Path,
+        default=None,
+        help="Path to a saved JSON report; only newly introduced issues are reported and gated.",
     )
     scan_cmd.add_argument(
         "--templates",
@@ -194,7 +200,12 @@ def build_parser() -> argparse.ArgumentParser:
     contrast_cmd.add_argument(
         "--large",
         action="store_true",
-        help="Evaluate primary pass/suggestion against WCAG AA large text (3.0:1 instead of 4.5:1).",
+        help="Evaluate primary pass/suggestion against large text thresholds (3.0:1 AA, 4.5:1 AAA).",
+    )
+    contrast_cmd.add_argument(
+        "--aaa",
+        action="store_true",
+        help="Use WCAG AAA thresholds (7.0:1 normal, 4.5:1 large) for --check and foreground suggestion.",
     )
     contrast_cmd.add_argument(
         "--format",
@@ -293,7 +304,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         aa_large = meets_wcag_aa(ratio, large_text=True)
         aaa_normal = meets_wcag_aaa(ratio, large_text=False)
         aaa_large = meets_wcag_aaa(ratio, large_text=True)
-        target_ratio = 3.0 if args.large else 4.5
+        if args.aaa:
+            target_ratio = 4.5 if args.large else 7.0
+        else:
+            target_ratio = 3.0 if args.large else 4.5
         passes_target = ratio >= target_ratio
         suggested = None if passes_target else suggest_accessible_foreground(fg, bg, target_ratio=target_ratio)
         suggested_hex = f"#{suggested.r:02x}{suggested.g:02x}{suggested.b:02x}" if suggested is not None else None
@@ -302,6 +316,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "foreground": args.foreground,
                 "background": args.background,
                 "ratio": round(ratio, 2),
+                "target_ratio": target_ratio,
+                "passes_target": passes_target,
                 "wcag_aa_normal": aa_normal,
                 "wcag_aa_large": aa_large,
                 "wcag_aaa_normal": aaa_normal,
@@ -409,13 +425,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("Error: --min-score must be between 0 and 100.")
             return 2
         try:
+            baseline_counts = load_baseline(args.baseline) if args.baseline is not None else None
             cli_disabled = _resolve_cli_disabled_rules(args.rule, args.disable_rule)
-        except ValueError as exc:
+        except (FileNotFoundError, ValueError) as exc:
             print(f"Error: {exc}")
             return 2
 
         if args.watch:
             def _on_watch_result(summary: AuditSummary, changed: list[Path]) -> None:
+                if baseline_counts is not None:
+                    summary = filter_summary_against_baseline(summary, baseline_counts)
                 stamp = time.strftime("%H:%M:%S")
                 if changed:
                     names = ", ".join(p.name for p in changed[:3])
@@ -455,6 +474,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ignore_patterns=tuple(args.ignore),
                 include_templates=True if args.templates else None,
             )
+            if baseline_counts is not None:
+                summary = filter_summary_against_baseline(summary, baseline_counts)
         except (FileNotFoundError, ValueError) as exc:
             print(f"Error: {exc}")
             return 2

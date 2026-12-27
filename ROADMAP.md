@@ -73,3 +73,9 @@
 - [x] 7 new WCAG 2.1/2.2 & WAI-ARIA rules (67 total): `html-xml-lang-mismatch`, `avoid-inline-spacing`, `aria-roledescription`, `aria-numeric-range`, `aria-activedescendant-has-tabindex`, `optgroup-label`, and `link-in-text-block`
 - [x] JSX `dangerouslySetInnerHTML`, Vue `v-text`/`v-html`, Svelte `{@html}` content extraction, JSX spacing style properties, and safe `avoid-inline-spacing` auto-fix
 - [x] `opena11y contrast` CLI color-pair checker with AA/AAA evaluation & color suggestion, plus `opena11y rules --fixable` filtering and Markdown auto-fix metadata
+
+## Phase 13: Relative Colors, Gradient Contrast, 74 WCAG Rules & Baseline CI
+- [x] CSS Color 5 relative color syntax (`from <color> ...` with `calc()`/`min()`/`max()`/`clamp()`), uniform/low-variance CSS gradient background extraction, local `@import` expansion inside `<style>` tags, and focus replacement (`box-shadow`/`border`) contrast checks
+- [x] 7 new WCAG 2.1/2.2 & WAI-ARIA rules (74 total): `table-scope-attr`, `form-field-multiple-labels`, `iframe-unique-name`, `aria-modal-dialog`, `label-empty`, `img-alt-placeholder`, and `aria-level-valid` (plus `role="cell"` parent validation)
+- [x] JSX fragment (`<>...</>`) traversal, `display`/`visibility`/per-side padding style extraction in JSX/Vue, and extra JSX attribute normalization
+- [x] `opena11y scan --baseline` regression filtering for incremental CI adoption and `opena11y contrast --aaa` threshold/suggestion support
