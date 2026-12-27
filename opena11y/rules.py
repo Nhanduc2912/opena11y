@@ -14,6 +14,7 @@ from opena11y.contrast import (
     collect_root_variables,
     composite_over,
     contrast_ratio,
+    expand_css_imports,
     extract_css_variables,
     is_bold_weight,
     is_important_value,
@@ -1352,6 +1353,8 @@ def _collect_stylesheet_sources(root: HtmlNode, file_path: str = "") -> list[tup
     for node in root.walk():
         if node.tag == "style":
             css_text = " ".join(node.text_parts)
+            if base_dir is not None:
+                css_text = expand_css_imports(css_text, base_dir, visited=visited)
             parsed = parse_stylesheet_rules(css_text)
             if parsed:
                 sources.append((node, parsed))
@@ -2307,6 +2310,27 @@ def _extract_outline_color(decls: dict[str, str], current_color: RGBA = BLACK) -
     return None
 
 
+def _extract_focus_replacement_color(decls: dict[str, str], current_color: RGBA = BLACK) -> RGBA | None:
+    if "box-shadow" in decls:
+        last_color: RGBA | None = None
+        for tok in split_css_tokens(_clean_css_val(decls["box-shadow"])):
+            cleaned_tok = tok.strip(",")
+            if not cleaned_tok:
+                continue
+            parsed = parse_color(cleaned_tok, current_color=current_color)
+            if parsed is not None and parsed.a > 0.0:
+                last_color = parsed
+        if last_color is not None:
+            return last_color
+    for prop in ("border-color", "border"):
+        if prop in decls:
+            for tok in split_css_tokens(_clean_css_val(decls[prop])):
+                parsed = parse_color(tok, current_color=current_color)
+                if parsed is not None and parsed.a > 0.0:
+                    return parsed
+    return None
+
+
 def _is_focus_selector(sel: str) -> bool:
     if ":not(:focus-visible)" in sel:
         return False
@@ -2390,14 +2414,18 @@ def check_focus_appearance(root: HtmlNode, file_path: str, lines: list[str]) -> 
                 continue
 
             sel_fg = _selector_base_fg(sel, merged_rules, sel_vars)
-            outline_color = _extract_outline_color(decls, current_color=sel_fg)
-            if outline_color is not None:
+            indicator_color = (
+                _extract_focus_replacement_color(decls, current_color=sel_fg)
+                if _suppresses_outline(decls)
+                else _extract_outline_color(decls, current_color=sel_fg)
+            )
+            if indicator_color is not None:
                 bg = _selector_base_bg(sel, merged_rules, sel_vars)
-                ratio = contrast_ratio(outline_color, bg)
+                ratio = contrast_ratio(indicator_color, bg)
                 if ratio < 3.0:
                     issues.append(_make_issue(
                         "focus-appearance",
-                        f"Focus outline contrast for '{sel}' is {ratio:.2f}:1 (WCAG 2.2 requires >= 3.0:1).",
+                        f"Focus indicator contrast for '{sel}' is {ratio:.2f}:1 (WCAG 2.2 requires >= 3.0:1).",
                         file_path,
                         source_node.line,
                         source_node.column,

@@ -327,6 +327,53 @@ class ContrastTests(unittest.TestCase):
         self.assertGreaterEqual(contrast_ratio(suggested, WHITE), 4.5)
         self.assertEqual(suggest_accessible_foreground(BLACK, WHITE, target_ratio=4.5), BLACK)
 
+    def test_relative_color_syntax_and_gradient_backgrounds(self) -> None:
+        from opena11y.contrast import parse_background_color
+
+        # CSS Color 5 relative color syntax across spaces
+        rgb_alpha = parse_color("rgb(from #1d4ed8 r g b / 0.5)")
+        self.assertEqual(rgb_alpha, RGBA(29, 78, 216, 0.5))
+
+        hsl_lighter = parse_color("hsl(from #1d4ed8 h s calc(l + 20))")
+        assert hsl_lighter is not None
+        self.assertGreater(hsl_lighter.r, 29)
+        self.assertGreater(hsl_lighter.b, 216)
+
+        oklch_darker = parse_color("oklch(from #3b82f6 calc(l * 0.55) c h)")
+        assert oklch_darker is not None
+        self.assertLess(oklch_darker.r, 59)
+
+        lab_rel = parse_color("lab(from #0f172a calc(l + 50) a b)")
+        assert lab_rel is not None
+        self.assertGreater(lab_rel.r, 15)
+
+        hwb_rel = parse_color("hwb(from #ff0000 h 20% b)")
+        assert hwb_rel is not None
+        self.assertGreater(hwb_rel.g, 40)
+
+        p3_rel = parse_color("color(from #1d4ed8 display-p3 r g b / 0.8)")
+        assert p3_rel is not None
+        self.assertAlmostEqual(p3_rel.a, 0.8, places=2)
+
+        cur_rel = parse_color("oklch(from currentcolor l c h)", current_color=RGBA(15, 23, 42, 1.0))
+        assert cur_rel is not None
+        self.assertLess(cur_rel.r, 25)
+
+        self.assertIsNone(parse_color("rgb(from invalidcolor r g b)"))
+        self.assertIsNone(parse_color("oklch(from #000000 l c unknown_var)"))
+
+        # Uniform / low-variance gradient background extraction
+        dark_grad = parse_background_color("linear-gradient(135deg, #1e293b, #0f172a)")
+        assert dark_grad is not None
+        self.assertGreaterEqual(contrast_ratio(WHITE, dark_grad), 12.0)
+
+        radial_grad = parse_background_color("radial-gradient(circle, #f8fafc 0%, #e2e8f0 100%)")
+        assert radial_grad is not None
+        self.assertLess(contrast_ratio(RGBA(148, 163, 184, 1.0), radial_grad), 3.0)
+
+        # High-variance gradient remains None to avoid guessing contrast across light/dark extremes
+        self.assertIsNone(parse_background_color("linear-gradient(#ffffff, #000000)"))
+
 
 if __name__ == "__main__":
     unittest.main()

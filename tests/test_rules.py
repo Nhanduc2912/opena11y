@@ -1020,6 +1020,42 @@ class RuleEngineTests(unittest.TestCase):
         </html>"""
         self.assertEqual(self._rule_ids(good_html), [])
 
+    def test_relative_colors_gradient_bg_style_import_and_focus_replacement_contrast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tokens.css").write_text(
+                ":root { --brand: #1d4ed8; --surface: #ffffff; }",
+                encoding="utf-8",
+            )
+            html_file = root / "index.html"
+            html_text = """<!DOCTYPE html>
+            <html lang="en">
+            <head>
+              <title>Phase 13 CSS</title>
+              <style>
+                @import "tokens.css";
+                .btn-grad { color: #ffffff; background: linear-gradient(135deg, #1e293b, #0f172a); }
+                .rel-low { color: oklch(from var(--brand) calc(l + 0.35) c h); background-color: var(--surface); }
+                .low-ring:focus-visible { outline: none; box-shadow: 0 0 0 3px #e2e8f0; }
+                .good-ring:focus-visible { outline: none; box-shadow: 0 0 0 3px #1d4ed8; }
+              </style>
+            </head>
+            <body>
+              <main>
+                <button type="button" class="btn-grad">Dark gradient button</button>
+                <p class="rel-low">Too light relative oklch</p>
+                <button type="button" class="low-ring">Low focus ring</button>
+                <button type="button" class="good-ring">Strong focus ring</button>
+              </main>
+            </body>
+            </html>"""
+            html_file.write_text(html_text, encoding="utf-8")
+            issues = run_rules(parse_html(html_text), str(html_file), html_text)
+            self.assertEqual(
+                [(i.rule_id, i.line) for i in issues],
+                [("focus-appearance", 5), ("color-contrast", 16)],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

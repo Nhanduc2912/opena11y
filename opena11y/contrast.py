@@ -873,12 +873,14 @@ def _parse_color_mix(text: str, current_color: RGBA | None = None) -> RGBA | Non
     )
 
 
-def _parse_color_function(text: str) -> RGBA | None:
-    """Parse CSS Color 4 color(<space> c1 c2 c3 [/ alpha])."""
+def _parse_color_function(text: str, current_color: RGBA | None = None) -> RGBA | None:
+    """Parse CSS Color 4/5 color(<space> c1 c2 c3 [/ alpha]) including relative syntax."""
     lower = text.lower()
     if not lower.startswith("color(") or _find_matching_paren(text, 5) != len(text) - 1:
         return None
     inner = text[6:-1].strip()
+    if re.match(r"^from\b", inner, re.IGNORECASE):
+        return _parse_relative_color("color", inner, current_color=current_color)
     alpha = 1.0
     if "/" in inner:
         left, right = inner.rsplit("/", 1)
@@ -896,7 +898,10 @@ def _parse_color_function(text: str) -> RGBA | None:
     c3 = _parse_percent_or_number(tokens[3], pct_scale=1.0)
     if c1 is None or c2 is None or c3 is None:
         return None
+    return _color_space_to_rgba(space, c1, c2, c3, alpha)
 
+
+def _color_space_to_rgba(space: str, c1: float, c2: float, c3: float, alpha: float) -> RGBA | None:
     if space == "srgb":
         return RGBA(_clamp_byte(c1 * 255.0), _clamp_byte(c2 * 255.0), _clamp_byte(c3 * 255.0), alpha)
     if space == "srgb-linear":
@@ -921,6 +926,275 @@ def _parse_color_function(text: str) -> RGBA | None:
         r, g, b = _xyz_d65_to_rgb(x65, y65, z65)
         return RGBA(r, g, b, alpha)
     return None
+
+
+def _split_top_level_slash(text: str) -> tuple[str, str | None]:
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "/" and depth == 0:
+            return text[:i].strip(), text[i + 1 :].strip()
+    return text.strip(), None
+
+
+def _eval_relative_channel(expr: str, env: dict[str, float], pct_scale: float | None = 1.0) -> float | None:
+    """Evaluate a CSS Color 5 relative color channel expression with optional calc/min/max/clamp."""
+    cleaned = expr.strip()
+    if not cleaned:
+        return None
+    if cleaned.lower() == "none":
+        return 0.0
+
+    n = len(cleaned)
+    pos = 0
+
+    def _skip_ws() -> None:
+        nonlocal pos
+        while pos < n and cleaned[pos].isspace():
+            pos += 1
+
+    def _parse_expr() -> float | None:
+        nonlocal pos
+        left = _parse_term()
+        if left is None:
+            return None
+        while True:
+            _skip_ws()
+            if pos >= n or cleaned[pos] not in "+-":
+                break
+            op = cleaned[pos]
+            pos += 1
+            right = _parse_term()
+            if right is None:
+                return None
+            left = left + right if op == "+" else left - right
+        return left
+
+    def _parse_term() -> float | None:
+        nonlocal pos
+        left = _parse_factor()
+        if left is None:
+            return None
+        while True:
+            _skip_ws()
+            if pos >= n or cleaned[pos] not in "*/":
+                break
+            op = cleaned[pos]
+            pos += 1
+            right = _parse_factor()
+            if right is None:
+                return None
+            if op == "*":
+                left *= right
+            else:
+                if right == 0.0:
+                    return None
+                left /= right
+        return left
+
+    def _parse_factor() -> float | None:
+        nonlocal pos
+        _skip_ws()
+        if pos >= n:
+            return None
+        sign = 1.0
+        if cleaned[pos] in "+-":
+            if cleaned[pos] == "-":
+                sign = -1.0
+            pos += 1
+            _skip_ws()
+            if pos >= n:
+                return None
+
+        if cleaned[pos] == "(":
+            close_idx = _find_matching_paren(cleaned, pos)
+            if close_idx == -1:
+                return None
+            inner_sub = cleaned[pos + 1 : close_idx]
+            pos = close_idx + 1
+            val = _eval_relative_channel(inner_sub, env, pct_scale=pct_scale)
+            return sign * val if val is not None else None
+
+        fn_m = re.match(r"^(calc|min|max|clamp)\(", cleaned[pos:], re.IGNORECASE)
+        if fn_m:
+            fn_name = fn_m.group(1).lower()
+            open_idx = pos + len(fn_name)
+            close_idx = _find_matching_paren(cleaned, open_idx)
+            if close_idx == -1:
+                return None
+            inner_sub = cleaned[open_idx + 1 : close_idx]
+            pos = close_idx + 1
+            if fn_name == "calc":
+                val = _eval_relative_channel(inner_sub, env, pct_scale=pct_scale)
+                return sign * val if val is not None else None
+            args = _split_top_level_commas(inner_sub)
+            if not args or any(not a for a in args):
+                return None
+            vals = [_eval_relative_channel(a, env, pct_scale=pct_scale) for a in args]
+            if any(v is None for v in vals):
+                return None
+            nums = [v for v in vals if v is not None]
+            if fn_name == "min":
+                return sign * min(nums)
+            if fn_name == "max":
+                return sign * max(nums)
+            if len(nums) != 3:
+                return None
+            return sign * max(nums[0], min(nums[1], nums[2]))
+
+        num_m = re.match(r"^([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(%|deg|rad|grad|turn)?(?![a-zA-Z0-9_%])", cleaned[pos:], re.IGNORECASE)
+        if num_m:
+            pos += num_m.end()
+            val = float(num_m.group(1))
+            unit = (num_m.group(2) or "").lower()
+            if unit == "%":
+                if pct_scale is None:
+                    return None
+                val = (val / 100.0) * pct_scale
+            elif unit == "rad":
+                val = math.degrees(val)
+            elif unit == "grad":
+                val = val * 0.9
+            elif unit == "turn":
+                val = val * 360.0
+            return sign * val
+
+        id_m = re.match(r"^([a-zA-Z_][a-zA-Z0-9_-]*)", cleaned[pos:])
+        if id_m:
+            pos += id_m.end()
+            ident = id_m.group(1).lower()
+            if ident in env:
+                return sign * env[ident]
+            if ident == "pi":
+                return sign * math.pi
+            if ident == "e":
+                return sign * math.e
+            return None
+        return None
+
+    res = _parse_expr()
+    _skip_ws()
+    if res is None or pos != n:
+        return None
+    return res
+
+
+def _parse_relative_color(fn: str, inner: str, current_color: RGBA | None = None) -> RGBA | None:
+    """Parse CSS Color 5 relative color syntax: <fn>(from <origin> [<space>] c1 c2 c3 [/ alpha])."""
+    left, alpha_expr = _split_top_level_slash(inner)
+    tokens = split_css_tokens(left)
+    if not tokens or tokens[0].lower() != "from":
+        return None
+    if fn == "color":
+        if len(tokens) != 6:
+            return None
+        origin_tok, space, ch_tokens = tokens[1], tokens[2].lower(), tokens[3:6]
+    else:
+        if len(tokens) != 5:
+            return None
+        origin_tok, space, ch_tokens = tokens[1], fn, tokens[2:5]
+
+    origin = parse_color(origin_tok, current_color=current_color)
+    if origin is None:
+        return None
+
+    if space in {"rgb", "rgba"}:
+        env = {"r": float(origin.r), "g": float(origin.g), "b": float(origin.b), "alpha": origin.a}
+        scales: tuple[float | None, float | None, float | None] = (255.0, 255.0, 255.0)
+    elif space in {"hsl", "hsla"}:
+        h, s, l_val, _ = _rgb_to_hsl(origin.r, origin.g, origin.b)
+        env = {"h": h, "s": s, "l": l_val, "alpha": origin.a}
+        scales = (None, 100.0, 100.0)
+    elif space == "hwb":
+        h, _, _, _ = _rgb_to_hsl(origin.r, origin.g, origin.b)
+        w = min(origin.r, origin.g, origin.b) / 255.0 * 100.0
+        b_val = (1.0 - max(origin.r, origin.g, origin.b) / 255.0) * 100.0
+        env = {"h": h, "w": w, "b": b_val, "alpha": origin.a}
+        scales = (None, 100.0, 100.0)
+    elif space == "lab":
+        l_val, a_axis, b_axis = _rgb_to_lab(origin.r, origin.g, origin.b)
+        env = {"l": l_val, "a": a_axis, "b": b_axis, "alpha": origin.a}
+        scales = (100.0, 125.0, 125.0)
+    elif space == "lch":
+        l_val, a_axis, b_axis = _rgb_to_lab(origin.r, origin.g, origin.b)
+        chroma = math.hypot(a_axis, b_axis)
+        hue = math.degrees(math.atan2(b_axis, a_axis)) % 360.0 if chroma > 1e-6 else 0.0
+        env = {"l": l_val, "c": chroma, "h": hue, "alpha": origin.a}
+        scales = (100.0, 150.0, None)
+    elif space == "oklab":
+        l_val, a_axis, b_axis = _rgb_to_oklab(origin.r, origin.g, origin.b)
+        env = {"l": l_val, "a": a_axis, "b": b_axis, "alpha": origin.a}
+        scales = (1.0, 0.4, 0.4)
+    elif space == "oklch":
+        l_val, a_axis, b_axis = _rgb_to_oklab(origin.r, origin.g, origin.b)
+        chroma = math.hypot(a_axis, b_axis)
+        hue = math.degrees(math.atan2(b_axis, a_axis)) % 360.0 if chroma > 1e-6 else 0.0
+        env = {"l": l_val, "c": chroma, "h": hue, "alpha": origin.a}
+        scales = (1.0, 0.4, None)
+    elif space in {"srgb", "srgb-linear", "display-p3", "a98-rgb", "prophoto-rgb", "rec2020"}:
+        if space == "srgb":
+            c1, c2, c3 = origin.r / 255.0, origin.g / 255.0, origin.b / 255.0
+        elif space == "srgb-linear":
+            c1, c2, c3 = _linearize_channel(origin.r), _linearize_channel(origin.g), _linearize_channel(origin.b)
+        elif space == "display-p3":
+            c1, c2, c3 = _rgb_to_display_p3(origin.r, origin.g, origin.b)
+        elif space == "a98-rgb":
+            c1, c2, c3 = _rgb_to_a98(origin.r, origin.g, origin.b)
+        elif space == "prophoto-rgb":
+            c1, c2, c3 = _rgb_to_prophoto(origin.r, origin.g, origin.b)
+        else:
+            c1, c2, c3 = _rgb_to_rec2020(origin.r, origin.g, origin.b)
+        env = {"r": c1, "g": c2, "b": c3, "alpha": origin.a}
+        scales = (1.0, 1.0, 1.0)
+    elif space in {"xyz", "xyz-d65", "xyz-d50"}:
+        x65, y65, z65 = _rgb_to_xyz_d65(origin.r, origin.g, origin.b)
+        c1, c2, c3 = _xyz_d65_to_d50(x65, y65, z65) if space == "xyz-d50" else (x65, y65, z65)
+        env = {"x": c1, "y": c2, "z": c3, "alpha": origin.a}
+        scales = (1.0, 1.0, 1.0)
+    else:
+        return None
+
+    v1 = _eval_relative_channel(ch_tokens[0], env, pct_scale=scales[0])
+    v2 = _eval_relative_channel(ch_tokens[1], env, pct_scale=scales[1])
+    v3 = _eval_relative_channel(ch_tokens[2], env, pct_scale=scales[2])
+    if v1 is None or v2 is None or v3 is None:
+        return None
+
+    alpha = origin.a
+    if alpha_expr is not None:
+        eval_alpha = _eval_relative_channel(alpha_expr, env, pct_scale=1.0)
+        if eval_alpha is None:
+            return None
+        alpha = _clamp_alpha(eval_alpha)
+
+    if space in {"rgb", "rgba"}:
+        return RGBA(_clamp_byte(v1), _clamp_byte(v2), _clamp_byte(v3), alpha)
+    if space in {"hsl", "hsla"}:
+        r, g, b = _hsl_to_rgb(v1, max(0.0, v2), max(0.0, min(100.0, v3)))
+        return RGBA(r, g, b, alpha)
+    if space == "hwb":
+        r, g, b = _hwb_to_rgb(v1, v2, v3)
+        return RGBA(r, g, b, alpha)
+    if space == "lab":
+        r, g, b = _lab_to_rgb(max(0.0, min(100.0, v1)), v2, v3)
+        return RGBA(r, g, b, alpha)
+    if space == "lch":
+        hue_rad = math.radians(v3)
+        chroma = max(0.0, v2)
+        r, g, b = _lab_to_rgb(max(0.0, min(100.0, v1)), chroma * math.cos(hue_rad), chroma * math.sin(hue_rad))
+        return RGBA(r, g, b, alpha)
+    if space == "oklab":
+        r, g, b = _oklab_to_rgb(max(0.0, min(1.0, v1)), v2, v3)
+        return RGBA(r, g, b, alpha)
+    if space == "oklch":
+        hue_rad = math.radians(v3)
+        chroma = max(0.0, v2)
+        r, g, b = _oklab_to_rgb(max(0.0, min(1.0, v1)), chroma * math.cos(hue_rad), chroma * math.sin(hue_rad))
+        return RGBA(r, g, b, alpha)
+    return _color_space_to_rgba(space, v1, v2, v3, alpha)
 
 
 def _parse_light_dark(text: str, current_color: RGBA | None = None) -> RGBA | None:
@@ -957,7 +1231,13 @@ def parse_color(value: str, current_color: RGBA | None = None) -> RGBA | None:
         return _parse_light_dark(text, current_color=current_color)
 
     if lower.startswith("color("):
-        return _parse_color_function(text)
+        return _parse_color_function(text, current_color=current_color)
+
+    rel_m = re.match(r"^(rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(", lower)
+    if rel_m and _find_matching_paren(text, rel_m.end() - 1) == len(text) - 1:
+        rel_inner = text[rel_m.end() : -1].strip()
+        if re.match(r"^from\b", rel_inner, re.IGNORECASE):
+            return _parse_relative_color(rel_m.group(1), rel_inner, current_color=current_color)
 
     if lower in CSS_NAMED_COLORS:
         r, g, b, a = CSS_NAMED_COLORS[lower]
@@ -1071,6 +1351,50 @@ def parse_color(value: str, current_color: RGBA | None = None) -> RGBA | None:
     return None
 
 
+def _parse_gradient_color(text: str, current_color: RGBA | None = None) -> RGBA | None:
+    """Extract a uniform/low-variance color from CSS linear/radial/conic gradients."""
+    m = _GRADIENT_RE.match(text.strip())
+    if not m:
+        return None
+    open_idx = m.end() - 1
+    if _find_matching_paren(text.strip(), open_idx) != len(text.strip()) - 1:
+        return None
+    inner = text.strip()[open_idx + 1 : -1].strip()
+    args = _split_top_level_commas(inner)
+    if not args:
+        return None
+
+    stop_colors: list[RGBA] = []
+    for idx, arg in enumerate(args):
+        tokens = split_css_tokens(arg)
+        if not tokens:
+            continue
+        parsed = parse_color(tokens[0], current_color=current_color)
+        if parsed is not None:
+            stop_colors.append(parsed)
+            continue
+        if idx == 0 and (
+            tokens[0].lower() in {"to", "circle", "ellipse", "at", "from", "in"}
+            or tokens[0].lower().startswith(("closest-", "farthest-"))
+            or re.match(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)$", tokens[0], re.IGNORECASE)
+        ):
+            continue
+        return None
+
+    if not stop_colors or any(c.a <= 0.0 for c in stop_colors):
+        return None
+    lums = [relative_luminance(composite_over(c, WHITE) if c.a < 1.0 else c) for c in stop_colors]
+    if max(lums) - min(lums) > 0.25:
+        return None
+    n = len(stop_colors)
+    return RGBA(
+        _clamp_byte(sum(c.r for c in stop_colors) / n),
+        _clamp_byte(sum(c.g for c in stop_colors) / n),
+        _clamp_byte(sum(c.b for c in stop_colors) / n),
+        sum(c.a for c in stop_colors) / n,
+    )
+
+
 def parse_background_color(value: str, current_color: RGBA | None = None) -> RGBA | None:
     """Extract the solid background color from a CSS background or background-color declaration."""
     text = _IMPORTANT_RE.sub("", value.strip()).strip()
@@ -1083,8 +1407,10 @@ def parse_background_color(value: str, current_color: RGBA | None = None) -> RGB
     if not layers:
         return None
     final_layer = layers[-1].strip()
-    if not final_layer or _GRADIENT_RE.search(final_layer):
+    if not final_layer:
         return None
+    if _GRADIENT_RE.search(final_layer):
+        return _parse_gradient_color(final_layer, current_color=current_color)
     for tok in split_css_tokens(final_layer):
         low = tok.lower()
         if low in _BG_KEYWORDS or low.startswith("url(") or "/" in tok and not low.startswith(("rgb", "hsl", "hwb", "okl", "color-mix")):
@@ -1834,6 +2160,21 @@ def _resolve_local_stylesheet_path(href: str, base_dir: Path) -> Path | None:
     return None
 
 
+def expand_css_imports(
+    css_text: str,
+    base_dir: Path,
+    visited: set[Path] | None = None,
+) -> str:
+    """Expand local @import statements within CSS text recursively."""
+    seen = visited if visited is not None else set()
+
+    def _expand_import(match: re.Match[str]) -> str:
+        imported_href = match.group(2)
+        return load_stylesheet_file(imported_href, base_dir, seen)
+
+    return _CSS_IMPORT_RE.sub(_expand_import, css_text)
+
+
 def load_stylesheet_file(
     href: str,
     base_dir: Path,
@@ -1850,12 +2191,7 @@ def load_stylesheet_file(
     seen.add(real_path)
 
     css_text = real_path.read_text(encoding="utf-8", errors="replace")
-
-    def _expand_import(match: re.Match[str]) -> str:
-        imported_href = match.group(2)
-        return load_stylesheet_file(imported_href, real_path.parent, seen)
-
-    return _CSS_IMPORT_RE.sub(_expand_import, css_text)
+    return expand_css_imports(css_text, real_path.parent, seen)
 
 
 def is_bold_weight(font_weight: str | None) -> bool:
