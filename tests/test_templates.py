@@ -383,6 +383,28 @@ class TemplateAdapterTests(unittest.TestCase):
         )
         self.assertEqual(scan_file(svelte).issues, [])
 
+    def test_jsx_fragments_and_display_visibility_padding_styles(self) -> None:
+        tsx = self.root / "FragmentAndStyles.tsx"
+        tsx.write_text(
+            "export function Card() {\n"
+            "  return (\n"
+            "    <>\n"
+            "      Plain fragment text\n"
+            "      <button type=\"button\" style={{ width: 16, height: 16, paddingTop: 6, paddingBottom: 6, paddingLeft: 6, paddingRight: 6 }}>+</button>\n"
+            "      <p style={{ display: 'none', color: '#cccccc', backgroundColor: '#ffffff' }}>Hidden via display</p>\n"
+            "      <p style={{ visibility: 'hidden', color: '#cccccc', backgroundColor: '#ffffff' }}>Hidden via visibility</p>\n"
+            "      <button type=\"button\" style={{ width: 16, height: 16, paddingTop: 2 }}></button>\n"
+            "    </>\n"
+            "  );\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        report = scan_file(tsx)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in report.issues],
+            [("button-name", 8), ("target-size", 8)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

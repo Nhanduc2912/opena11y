@@ -36,6 +36,9 @@ _JSX_ATTR_MAP = {
     "autoplay": "autoplay",
     "muted": "muted",
     "disabled": "disabled",
+    "contenteditable": "contenteditable",
+    "frameborder": "frameborder",
+    "datetime": "datetime",
     "onclick": "onclick",
     "onkeydown": "onkeydown",
     "onkeyup": "onkeyup",
@@ -156,6 +159,8 @@ _JSX_STYLE_PROP_MAP: dict[str, tuple[str, bool]] = {
     "background": ("background", False),
     "backgroundColor": ("background-color", False),
     "opacity": ("opacity", False),
+    "display": ("display", False),
+    "visibility": ("visibility", False),
     "fontSize": ("font-size", True),
     "fontWeight": ("font-weight", False),
     "width": ("width", True),
@@ -163,6 +168,10 @@ _JSX_STYLE_PROP_MAP: dict[str, tuple[str, bool]] = {
     "minWidth": ("min-width", True),
     "minHeight": ("min-height", True),
     "padding": ("padding", True),
+    "paddingTop": ("padding-top", True),
+    "paddingRight": ("padding-right", True),
+    "paddingBottom": ("padding-bottom", True),
+    "paddingLeft": ("padding-left", True),
     "boxSizing": ("box-sizing", False),
     "border": ("border", False),
     "borderColor": ("border-color", False),
@@ -585,6 +594,15 @@ def _extract_jsx_html(source: str) -> str:
     while i < n:
         ch = source[i]
         if ch == "<":
+            if source.startswith("<>", i):
+                tag_depth += 1
+                i += 2
+                continue
+            if source.startswith("</>", i):
+                tag_depth = max(0, tag_depth - 1)
+                i += 3
+                continue
+
             # Closing tag </tag>
             close_m = re.match(r"</([a-zA-Z][a-zA-Z0-9-]*)\s*>", source[i:])
             if close_m:
