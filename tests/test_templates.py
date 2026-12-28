@@ -405,6 +405,46 @@ class TemplateAdapterTests(unittest.TestCase):
             [("button-name", 8), ("target-size", 8)],
         )
 
+    def test_vue_style_blocks_and_jsx_logical_styles(self) -> None:
+        vue = self.root / "StyledCard.vue"
+        vue.write_text(
+            "<template>\n"
+            "  <div class=\"card\">\n"
+            "    <p class=\"muted\">Low contrast in Vue SFC style</p>\n"
+            "    <button type=\"button\" class=\"tiny\">X</button>\n"
+            "  </div>\n"
+            "</template>\n"
+            "<script setup lang=\"ts\">\n"
+            "const note = 'ok';\n"
+            "</script>\n"
+            "<style scoped>\n"
+            "  .card { background-color: #ffffff; }\n"
+            "  .muted { color: #aaaaaa; }\n"
+            "  .tiny { inline-size: 16px; block-size: 16px; }\n"
+            "</style>\n",
+            encoding="utf-8",
+        )
+        vue_report = scan_file(vue)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in vue_report.issues],
+            [("color-contrast", 3), ("target-size", 4)],
+        )
+
+        tsx = self.root / "LogicalBox.tsx"
+        tsx.write_text(
+            "export function LogicalBox() {\n"
+            "  return (\n"
+            "    <div>\n"
+            "      <button type=\"button\" style={{ inlineSize: 16, blockSize: 16, paddingInline: 6, paddingBlock: 6 }}>OK</button>\n"
+            "      <button type=\"button\" style={{ inlineSize: 16, blockSize: 16 }}>Tiny</button>\n"
+            "    </div>\n"
+            "  );\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tsx_report = scan_file(tsx)
+        self.assertEqual([(i.rule_id, i.line) for i in tsx_report.issues], [("target-size", 5)])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -257,6 +257,25 @@ class ScannerAndFixerTests(unittest.TestCase):
         self.assertIn('style="line-height: 1.2; letter-spacing: 0.02em; color: #111111;"', fixed)
         self.assertEqual(scan_path(doc).total_issues, 0)
 
+    def test_fixer_normalizes_positive_tabindex(self) -> None:
+        doc = self.root / "tabindex.html"
+        doc.write_text(
+            '<html lang="en"><head><title>Tabindex</title></head>'
+            '<body><main>'
+            '<div role="button" tabindex="3" data-tabindex="9">Action</div>'
+            '<button type="button" tabindex=2>Save</button>'
+            '<button type="button" tabindex="-1">Skip</button>'
+            '</main></body></html>',
+            encoding="utf-8",
+        )
+        changes = fix_path(doc, apply=True)
+        self.assertEqual([c.rule_id for c in changes], ["tabindex-positive", "tabindex-positive"])
+        fixed = doc.read_text(encoding="utf-8")
+        self.assertIn('tabindex="0" data-tabindex="9"', fixed)
+        self.assertIn('<button type="button" tabindex="0">', fixed)
+        self.assertIn('tabindex="-1"', fixed)
+        self.assertEqual(scan_path(doc).total_issues, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

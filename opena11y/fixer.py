@@ -21,6 +21,7 @@ AUTO_FIXABLE_RULES: frozenset[str] = frozenset({
     "media-autoplay",
     "aria-hidden-body",
     "avoid-inline-spacing",
+    "tabindex-positive",
 })
 
 _BCP47_TAG_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$")
@@ -61,6 +62,14 @@ _STYLE_ATTR_RE = re.compile(
 )
 _INLINE_SPACING_IMPORTANT_RE = re.compile(
     r"((?<![a-zA-Z0-9_-])(?:line-height|letter-spacing|word-spacing)\s*:[^;]*?)\s*!important\b",
+    re.IGNORECASE,
+)
+_START_TAG_WITH_POS_TABINDEX_RE = re.compile(
+    r"<([a-zA-Z][a-zA-Z0-9:-]*)\b([^>]*?(?<![a-zA-Z0-9_:-])tabindex\s*=\s*(?:(['\"])\s*[+]?0*[1-9]\d*\s*\3|[+]?0*[1-9]\d*(?=[\s/>]))[^>]*)>",
+    re.IGNORECASE | re.DOTALL,
+)
+_POS_TABINDEX_ATTR_RE = re.compile(
+    r"((?<![a-zA-Z0-9_:-])tabindex\s*=\s*)(?:(['\"])\s*([+]?0*[1-9]\d*)\s*\2|([+]?0*[1-9]\d*)(?=$|[\s/>]))",
     re.IGNORECASE,
 )
 def _is_bad_zoom_directive(part: str) -> bool:
@@ -275,6 +284,33 @@ def fix_html_text(
 
     if "avoid-inline-spacing" not in disabled:
         updated = _START_TAG_WITH_STYLE_RE.sub(_fix_inline_spacing, updated)
+
+    def _fix_positive_tabindex(match: re.Match[str]) -> str:
+        tag_name = match.group(1)
+        if tag_name.lower() in {"script", "style"}:
+            return match.group(0)
+        attrs = match.group(2)
+        attr_m = _POS_TABINDEX_ATTR_RE.search(attrs)
+        if not attr_m:
+            return match.group(0)
+        line = updated[: match.start()].count("\n") + 1
+        old_val = (attr_m.group(3) or attr_m.group(4) or "").strip()
+        quote = attr_m.group(2) or '"'
+        changes.append(FixChange(
+            file_path=file_path,
+            rule_id="tabindex-positive",
+            line=line,
+            description=f'Normalized positive tabindex="{old_val}" to tabindex="0" to preserve natural focus order.',
+        ))
+        new_attrs = (
+            attrs[: attr_m.start()]
+            + f"{attr_m.group(1)}{quote}0{quote}"
+            + attrs[attr_m.end() :]
+        )
+        return f"<{tag_name}{new_attrs}>"
+
+    if "tabindex-positive" not in disabled:
+        updated = _START_TAG_WITH_POS_TABINDEX_RE.sub(_fix_positive_tabindex, updated)
     return updated, changes
 
 

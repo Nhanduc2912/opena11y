@@ -100,8 +100,31 @@ def _preserve_newlines(text: str) -> str:
     return "\n" * text.count("\n")
 
 
+_VUE_STYLE_BLOCK_RE = re.compile(r"<style(?:\s[^>]*)?>.*?</style\s*>", re.IGNORECASE | re.DOTALL)
+_VUE_NON_CSS_STYLE_RE = re.compile(
+    r"^<style\b[^>]*?(?:(?<![a-zA-Z0-9_:-])src\s*=|(?<![a-zA-Z0-9_:-])lang\s*=\s*(['\"])\s*(?:scss|sass|less|stylus|postcss)\s*\1)",
+    re.IGNORECASE,
+)
+
+
+def _extract_vue_styles(segment: str) -> str:
+    """Preserve plain CSS <style> blocks in Vue SFC segments while keeping line offsets."""
+    out: list[str] = []
+    cursor = 0
+    for match in _VUE_STYLE_BLOCK_RE.finditer(segment):
+        out.append(_preserve_newlines(segment[cursor : match.start()]))
+        block = match.group(0)
+        if _VUE_NON_CSS_STYLE_RE.match(block):
+            out.append(_preserve_newlines(block))
+        else:
+            out.append(block)
+        cursor = match.end()
+    out.append(_preserve_newlines(segment[cursor:]))
+    return "".join(out)
+
+
 def _extract_vue_template(source: str) -> str:
-    """Extract <template>...</template> content while preserving line numbers."""
+    """Extract <template>...</template> and CSS <style> blocks while preserving line numbers."""
     open_match = _VUE_TEMPLATE_OPEN_RE.search(source)
     if not open_match:
         return ""
@@ -109,8 +132,10 @@ def _extract_vue_template(source: str) -> str:
     if not close_matches:
         return ""
     close_match = close_matches[-1]
-    prefix_newlines = _preserve_newlines(source[: open_match.end()])
+    before_styles = _extract_vue_styles(source[: open_match.start()])
+    tpl_open_newlines = _preserve_newlines(source[open_match.start() : open_match.end()])
     inner = source[open_match.end() : close_match.start()]
+    after_styles = _extract_vue_styles(source[close_match.end() :])
 
     def _replace_bind(match: re.Match[str]) -> str:
         attr_name = match.group(1).lower()
@@ -151,7 +176,7 @@ def _extract_vue_template(source: str) -> str:
         lambda m: "dynamic" + _preserve_newlines(m.group(0)),
         normalized,
     )
-    return prefix_newlines + normalized
+    return before_styles + tpl_open_newlines + normalized + after_styles
 
 
 _JSX_STYLE_PROP_MAP: dict[str, tuple[str, bool]] = {
@@ -167,11 +192,21 @@ _JSX_STYLE_PROP_MAP: dict[str, tuple[str, bool]] = {
     "height": ("height", True),
     "minWidth": ("min-width", True),
     "minHeight": ("min-height", True),
+    "inlineSize": ("inline-size", True),
+    "blockSize": ("block-size", True),
+    "minInlineSize": ("min-inline-size", True),
+    "minBlockSize": ("min-block-size", True),
     "padding": ("padding", True),
     "paddingTop": ("padding-top", True),
     "paddingRight": ("padding-right", True),
     "paddingBottom": ("padding-bottom", True),
     "paddingLeft": ("padding-left", True),
+    "paddingInline": ("padding-inline", True),
+    "paddingBlock": ("padding-block", True),
+    "paddingInlineStart": ("padding-inline-start", True),
+    "paddingInlineEnd": ("padding-inline-end", True),
+    "paddingBlockStart": ("padding-block-start", True),
+    "paddingBlockEnd": ("padding-block-end", True),
     "boxSizing": ("box-sizing", False),
     "border": ("border", False),
     "borderColor": ("border-color", False),
@@ -180,6 +215,7 @@ _JSX_STYLE_PROP_MAP: dict[str, tuple[str, bool]] = {
     "outlineColor": ("outline-color", False),
     "outlineStyle": ("outline-style", False),
     "outlineWidth": ("outline-width", True),
+    "outlineOffset": ("outline-offset", True),
     "boxShadow": ("box-shadow", False),
     "textDecoration": ("text-decoration", False),
     "textDecorationLine": ("text-decoration-line", False),
