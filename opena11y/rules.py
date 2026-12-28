@@ -2261,13 +2261,21 @@ def check_target_size(root: HtmlNode, file_path: str, lines: list[str]) -> list[
             continue
         if _is_hidden_node(node) or not _is_interactive_target(node):
             continue
-        raw_w = parse_css_length_px(decls["width"], rem_px=root_font_px, em_px=node_font_px) if "width" in decls else None
-        raw_h = parse_css_length_px(decls["height"], rem_px=root_font_px, em_px=node_font_px) if "height" in decls else None
+        raw_w: float | None = None
+        raw_h: float | None = None
+        min_w: float | None = None
+        min_h: float | None = None
+        for prop, val in decls.items():
+            if prop in {"width", "inline-size"}:
+                raw_w = parse_css_length_px(val, rem_px=root_font_px, em_px=node_font_px)
+            elif prop in {"height", "block-size"}:
+                raw_h = parse_css_length_px(val, rem_px=root_font_px, em_px=node_font_px)
+            elif prop in {"min-width", "min-inline-size"}:
+                min_w = parse_css_length_px(val, rem_px=root_font_px, em_px=node_font_px)
+            elif prop in {"min-height", "min-block-size"}:
+                min_h = parse_css_length_px(val, rem_px=root_font_px, em_px=node_font_px)
         if raw_w is None and raw_h is None:
             continue
-
-        min_w = parse_css_length_px(decls["min-width"], rem_px=root_font_px, em_px=node_font_px) if "min-width" in decls else None
-        min_h = parse_css_length_px(decls["min-height"], rem_px=root_font_px, em_px=node_font_px) if "min-height" in decls else None
         pad_t, pad_r, pad_b, pad_l = parse_padding_px(decls, rem_px=root_font_px, em_px=node_font_px)
         box_sizing = (decls.get("box-sizing") or "").lower().replace("!important", "").strip()
         is_border_box = box_sizing == "border-box"

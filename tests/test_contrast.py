@@ -374,6 +374,43 @@ class ContrastTests(unittest.TestCase):
         # High-variance gradient remains None to avoid guessing contrast across light/dark extremes
         self.assertIsNone(parse_background_color("linear-gradient(#ffffff, #000000)"))
 
+    def test_css_nesting_important_cascade_and_logical_padding(self) -> None:
+        css = """
+        .card {
+          color: #111111 !important;
+          color: #aaaaaa;
+          & .muted {
+            color: #999999;
+          }
+          &:focus-visible {
+            outline: none;
+          }
+          @media (prefers-color-scheme: dark) {
+            color: #ffffff;
+          }
+        }
+        .card {
+          color: #bbbbbb;
+        }
+        """
+        rules = parse_stylesheet_rules(css)
+        self.assertEqual(rules[".card"]["color"], "#111111 !important")
+        self.assertEqual(rules[".card .muted"]["color"], "#999999")
+        self.assertEqual(rules[".card:focus-visible"]["outline"], "none")
+
+        self.assertEqual(
+            parse_padding_px({"padding-inline": "12px", "padding-block": "4px 8px"}),
+            (4.0, 12.0, 8.0, 12.0),
+        )
+        self.assertEqual(
+            parse_padding_px({
+                "padding": "2px",
+                "padding-inline-start": "10px",
+                "padding-block-end": "14px",
+            }),
+            (2.0, 2.0, 14.0, 10.0),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

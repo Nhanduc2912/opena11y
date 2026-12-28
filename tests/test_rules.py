@@ -1120,6 +1120,44 @@ class RuleEngineTests(unittest.TestCase):
         </html>"""
         self.assertEqual(self._rule_ids(good_html), [])
 
+    def test_css_nesting_and_logical_sizing_in_rules(self) -> None:
+        html_doc = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Nested CSS and Logical Sizing</title>
+          <style>
+            .card {
+              background-color: #ffffff;
+              & .muted { color: #aaaaaa; }
+              & .bad-btn { inline-size: 16px; block-size: 16px; }
+              & .padded-btn {
+                inline-size: 16px;
+                block-size: 16px;
+                padding-inline: 6px;
+                padding-block: 6px;
+              }
+              & .bad-btn:focus-visible { outline: none; }
+            }
+          </style>
+        </head>
+        <body>
+          <main class="card">
+            <p class="muted">Low contrast nested text</p>
+            <button type="button" class="bad-btn">X</button>
+            <button type="button" class="padded-btn">OK</button>
+          </main>
+        </body>
+        </html>"""
+        issues = run_rules(parse_html(html_doc), "test.html", html_doc)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in issues],
+            [
+                ("focus-appearance", 5),
+                ("color-contrast", 22),
+                ("target-size", 23),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

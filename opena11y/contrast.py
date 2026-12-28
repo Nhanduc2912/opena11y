@@ -1470,6 +1470,14 @@ def meets_wcag_aaa(ratio: float, large_text: bool = False) -> bool:
     return ratio >= (4.5 if large_text else 7.0)
 
 
+def _merge_declaration(target: dict[str, str], prop: str, val: str) -> None:
+    """Merge a CSS declaration into target, preserving earlier !important values."""
+    existing = target.get(prop)
+    if existing is not None and is_important_value(existing) and not is_important_value(val):
+        return
+    target[prop] = val
+
+
 def parse_declarations(css_block: str) -> dict[str, str]:
     """Parse CSS property declarations from an inline style or rule block."""
     decls: dict[str, str] = {}
@@ -1482,7 +1490,7 @@ def parse_declarations(css_block: str) -> dict[str, str]:
         prop_name = raw_prop if raw_prop.startswith("--") else raw_prop.lower()
         prop_val = val.strip()
         if prop_name and prop_val:
-            decls[prop_name] = prop_val
+            _merge_declaration(decls, prop_name, prop_val)
     return decls
 
 
@@ -1749,31 +1757,122 @@ def _should_skip_at_rule(prelude_lower: str) -> bool:
     return False
 
 
+def _split_rule_body(body: str) -> tuple[str, list[tuple[str, str]]]:
+    """Separate top-level CSS declarations from nested { ... } rule or @-rule blocks."""
+    decl_segments: list[str] = []
+    nested_blocks: list[tuple[str, str]] = []
+    i = 0
+    n = len(body)
+    start = 0
+    in_quote: str | None = None
+
+    while i < n:
+        ch = body[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_quote = ch
+            i += 1
+            continue
+        if ch == ";":
+            decl_segments.append(body[start:i])
+            start = i + 1
+            i += 1
+            continue
+        if ch == "{":
+            prelude = body[start:i].strip()
+            depth = 1
+            j = i + 1
+            inner_quote: str | None = None
+            while j < n and depth > 0:
+                c = body[j]
+                if inner_quote is not None:
+                    if c == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if c == inner_quote:
+                        inner_quote = None
+                else:
+                    if c in ("'", '"'):
+                        inner_quote = c
+                    elif c == "{":
+                        depth += 1
+                    elif c == "}":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                j += 1
+            nested_body = body[i + 1 : j]
+            if prelude:
+                nested_blocks.append((prelude, nested_body))
+            i = j + 1
+            start = i
+            continue
+        i += 1
+
+    if start < n:
+        decl_segments.append(body[start:])
+    return ";".join(seg for seg in decl_segments if seg.strip()), nested_blocks
+
+
+def _resolve_nested_selector(parent_sel: str, child_sel: str) -> str:
+    """Resolve a nested CSS selector relative to parent_sel (supporting '&' and implicit nesting)."""
+    child_clean = child_sel.strip()
+    if "&" in child_clean:
+        return child_clean.replace("&", parent_sel)
+    return f"{parent_sel} {child_clean}"
+
+
 def parse_stylesheet_rules(css_text: str) -> dict[str, dict[str, str]]:
-    """Extract selector -> declarations mapping from CSS text, respecting @-rule scopes."""
+    """Extract selector -> declarations mapping from CSS text, respecting @-rule scopes and CSS nesting."""
     rules: dict[str, dict[str, str]] = {}
     cleaned = _STYLE_COMMENT_RE.sub("", css_text)
 
-    def _collect(text: str) -> None:
+    def _merge_rule_decls(sel_key: str, decls: dict[str, str]) -> None:
+        if not decls:
+            return
+        existing = rules.setdefault(sel_key, {})
+        for prop, val in decls.items():
+            _merge_declaration(existing, prop, val)
+
+    def _collect_block(prelude: str, body: str, parent_sel: str | None) -> None:
+        body_stripped = body.strip()
+        if not body_stripped:
+            return
+        prelude_lower = prelude.lower()
+        if prelude_lower.startswith("@"):
+            if _should_skip_at_rule(prelude_lower):
+                return
+            if prelude_lower.startswith(("@media", "@layer", "@supports")):
+                if parent_sel is None:
+                    _collect(body_stripped, parent_sel=None)
+                else:
+                    decl_text, nested_blocks = _split_rule_body(body_stripped)
+                    _merge_rule_decls(parent_sel, parse_declarations(decl_text))
+                    for n_prelude, n_body in nested_blocks:
+                        _collect_block(n_prelude, n_body, parent_sel=parent_sel)
+            return
+
+        decl_text, nested_blocks = _split_rule_body(body_stripped)
+        decls = parse_declarations(decl_text)
+        for sel in _split_top_level_selectors(prelude):
+            resolved = _resolve_nested_selector(parent_sel, sel) if parent_sel else sel
+            sel_clean = _normalize_selector(resolved)
+            if not sel_clean:
+                continue
+            _merge_rule_decls(sel_clean, decls)
+            for n_prelude, n_body in nested_blocks:
+                _collect_block(n_prelude, n_body, parent_sel=sel_clean)
+
+    def _collect(text: str, parent_sel: str | None = None) -> None:
         for prelude, body in _iter_css_blocks(text):
-            body_stripped = body.strip()
-            if not body_stripped:
-                continue
-            prelude_lower = prelude.lower()
-            if prelude_lower.startswith("@"):
-                if _should_skip_at_rule(prelude_lower):
-                    continue
-                if prelude_lower.startswith(("@media", "@layer", "@supports")):
-                    _collect(body_stripped)
-                continue
-            decls = parse_declarations(body_stripped)
-            if not decls:
-                continue
-            for sel in _split_top_level_selectors(prelude):
-                sel_clean = _normalize_selector(sel)
-                if sel_clean:
-                    existing = rules.setdefault(sel_clean, {})
-                    existing.update(decls)
+            _collect_block(prelude, body, parent_sel=parent_sel)
 
     _collect(cleaned)
     return rules
@@ -2109,37 +2208,58 @@ def parse_padding_px(
     rem_px: float = 16.0,
     em_px: float = 16.0,
 ) -> tuple[float, float, float, float]:
-    """Return (top, right, bottom, left) padding in CSS pixels from declarations."""
+    """Return (top, right, bottom, left) padding in CSS pixels from physical and logical declarations."""
     top = right = bottom = left = 0.0
-    shorthand = decls.get("padding")
-    if shorthand:
-        cleaned = _IMPORTANT_RE.sub("", shorthand.strip()).strip()
-        tokens = cleaned.split()
-        parsed = [parse_css_length_px(tok, rem_px=rem_px, em_px=em_px) for tok in tokens]
-        if parsed and all(v is not None for v in parsed):
-            vals = [v for v in parsed if v is not None]
-            if len(vals) == 1:
-                top = right = bottom = left = vals[0]
-            elif len(vals) == 2:
-                top = bottom = vals[0]
-                right = left = vals[1]
-            elif len(vals) == 3:
-                top, right, bottom = vals[0], vals[1], vals[2]
-                left = right
-            elif len(vals) >= 4:
-                top, right, bottom, left = vals[0], vals[1], vals[2], vals[3]
-    for side, idx in (("padding-top", 0), ("padding-right", 1), ("padding-bottom", 2), ("padding-left", 3)):
-        if side in decls:
-            val = parse_css_length_px(decls[side], rem_px=rem_px, em_px=em_px)
-            if val is not None:
-                if idx == 0:
-                    top = val
-                elif idx == 1:
-                    right = val
-                elif idx == 2:
-                    bottom = val
+
+    def _parse_tokens(raw_val: str) -> list[float] | None:
+        cleaned = _IMPORTANT_RE.sub("", raw_val.strip()).strip()
+        if not cleaned:
+            return None
+        parsed = [parse_css_length_px(tok, rem_px=rem_px, em_px=em_px) for tok in split_css_tokens(cleaned)]
+        if not parsed or any(v is None for v in parsed):
+            return None
+        return [v for v in parsed if v is not None]
+
+    for prop, raw_val in decls.items():
+        if prop == "padding":
+            vals = _parse_tokens(raw_val)
+            if vals:
+                if len(vals) == 1:
+                    top = right = bottom = left = vals[0]
+                elif len(vals) == 2:
+                    top = bottom = vals[0]
+                    right = left = vals[1]
+                elif len(vals) == 3:
+                    top, right, bottom = vals[0], vals[1], vals[2]
+                    left = right
                 else:
-                    left = val
+                    top, right, bottom, left = vals[0], vals[1], vals[2], vals[3]
+        elif prop == "padding-inline":
+            vals = _parse_tokens(raw_val)
+            if vals:
+                left = vals[0]
+                right = vals[0] if len(vals) == 1 else vals[1]
+        elif prop == "padding-block":
+            vals = _parse_tokens(raw_val)
+            if vals:
+                top = vals[0]
+                bottom = vals[0] if len(vals) == 1 else vals[1]
+        elif prop in ("padding-top", "padding-block-start"):
+            val = parse_css_length_px(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                top = val
+        elif prop in ("padding-right", "padding-inline-end"):
+            val = parse_css_length_px(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                right = val
+        elif prop in ("padding-bottom", "padding-block-end"):
+            val = parse_css_length_px(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                bottom = val
+        elif prop in ("padding-left", "padding-inline-start"):
+            val = parse_css_length_px(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                left = val
     return top, right, bottom, left
 
 
