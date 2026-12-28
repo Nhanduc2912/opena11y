@@ -1060,7 +1060,7 @@ class RuleEngineTests(unittest.TestCase):
         from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
 
         self.assertEqual(set(RULES_REGISTRY.keys()), set(ALL_RULE_CHECKS.keys()))
-        self.assertEqual(len(RULES_REGISTRY), 74)
+        self.assertEqual(len(RULES_REGISTRY), 80)
 
         bad_html = """<!DOCTYPE html>
         <html lang="en">
@@ -1157,6 +1157,57 @@ class RuleEngineTests(unittest.TestCase):
                 ("target-size", 23),
             ],
         )
+
+    def test_phase14_wcag_rules(self) -> None:
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 14 Rules</title></head>
+        <body>
+          <main>
+            <div role="region"><p>Unnamed region</p></div>
+            <details><p>Details without summary</p></details>
+            <video muted><track src="subs.vtt"></video>
+            <button type="button" aria-braillelabel="Save"></button>
+            <div role="button" tabindex="0" aria-brailleroledescription="toggle">Go</div>
+            <a href="/post-1">Read more</a>
+            <a href="/post-2">Read more</a>
+            <label for="search-q">Search</label>
+            <input id="search-q" type="search" autofocus>
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("region-name"), 1)
+        self.assertEqual(found.count("details-summary"), 1)
+        self.assertEqual(found.count("track-srclang"), 1)
+        self.assertEqual(found.count("aria-braille-equivalent"), 2)
+        self.assertEqual(found.count("identical-links-same-purpose"), 1)
+        self.assertEqual(found.count("no-autofocus"), 1)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 14 Pass</title></head>
+        <body>
+          <main>
+            <div role="region" aria-label="Filters"><p>Named region</p></div>
+            <details><summary>Release notes</summary><p>Details</p></details>
+            <video muted>
+              <track kind="subtitles" src="subs.vtt" srclang="en" label="English">
+              <track kind="chapters" src="chapters.vtt">
+            </video>
+            <button type="button" aria-braillelabel="Save">Save document</button>
+            <div role="button" tabindex="0" aria-roledescription="switch" aria-brailleroledescription="sw">Wi-Fi</div>
+            <a href="/post-1">Read more</a>
+            <a href="/post-1">Read more</a>
+            <a href="/post-2" aria-describedby="post2-desc">Read more</a>
+            <span id="post2-desc">about community workshops</span>
+            <dialog open aria-label="Confirm">
+              <button type="button" autofocus>Confirm</button>
+            </dialog>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
 
 
 if __name__ == "__main__":

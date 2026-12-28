@@ -740,6 +740,54 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="Invalid or non-positive aria-level values break heading and tree hierarchy announcements in assistive technology.",
         suggestion="Set aria-level to a positive integer starting at 1 (e.g., aria-level=\"2\").",
     ),
+    "region-name": RuleInfo(
+        rule_id="region-name",
+        title="role='region' landmarks must have an accessible name",
+        wcag="1.3.1 / 2.4.1 (Level A)",
+        severity=Severity.MODERATE,
+        description="An element with role='region' is only exposed as a landmark region if it has an accessible name.",
+        suggestion="Add aria-label, aria-labelledby, or title to the role=\"region\" element.",
+    ),
+    "details-summary": RuleInfo(
+        rule_id="details-summary",
+        title="<details> elements must contain a <summary> child",
+        wcag="4.1.2 / 2.4.6 (Level A)",
+        severity=Severity.MODERATE,
+        description="Without a <summary> child, browsers generate a generic 'Details' toggle label that lacks context for screen-reader users.",
+        suggestion="Add a descriptive <summary>...</summary> as the first child of <details>.",
+    ),
+    "track-srclang": RuleInfo(
+        rule_id="track-srclang",
+        title="Subtitles <track> elements must specify srclang",
+        wcag="1.2.2 (Level A)",
+        severity=Severity.MODERATE,
+        description="Subtitle tracks without a srclang attribute prevent browsers and assistive tools from identifying the track language.",
+        suggestion="Add a valid BCP 47 srclang attribute (e.g., srclang=\"en\") on <track kind=\"subtitles\">.",
+    ),
+    "aria-braille-equivalent": RuleInfo(
+        rule_id="aria-braille-equivalent",
+        title="Braille ARIA labels require a standard accessible name or role description",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="aria-braillelabel and aria-brailleroledescription supplement speech output and must pair with a non-braille equivalent.",
+        suggestion="Provide a standard accessible name alongside aria-braillelabel, and aria-roledescription alongside aria-brailleroledescription.",
+    ),
+    "identical-links-same-purpose": RuleInfo(
+        rule_id="identical-links-same-purpose",
+        title="Links with identical text must not point to different destinations",
+        wcag="2.4.4 (Level A)",
+        severity=Severity.MODERATE,
+        description="Multiple links sharing generic text like 'Read more' to different URLs cannot be distinguished in screen-reader link lists.",
+        suggestion="Use unique descriptive link text or differentiate links with aria-label or aria-describedby.",
+    ),
+    "no-autofocus": RuleInfo(
+        rule_id="no-autofocus",
+        title="Avoid autofocus outside dialog containers",
+        wcag="3.2.1 / 2.4.3 (Level A)",
+        severity=Severity.MODERATE,
+        description="The autofocus attribute moves focus unexpectedly on page load, disorienting keyboard and screen-reader users.",
+        suggestion="Remove autofocus from standard page controls (reserve it for modal dialogs when appropriate).",
+    ),
 }
 
 
@@ -4204,6 +4252,188 @@ def check_aria_level_valid(root: HtmlNode, file_path: str, lines: list[str]) -> 
     return issues
 
 
+def check_region_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    id_map = _build_id_map(root)
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) != "region":
+            continue
+        if not _landmark_label(node, id_map):
+            issues.append(_make_issue(
+                "region-name",
+                f'<{node.tag} role="region"> landmark is missing an accessible name (aria-label, aria-labelledby, or title).',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_details_summary(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "details" or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) in {"presentation", "none"}:
+            continue
+        has_summary = any(
+            child.tag == "summary" and not _is_hidden_node(child)
+            for child in node.children
+        )
+        if not has_summary:
+            issues.append(_make_issue(
+                "details-summary",
+                "<details> element is missing a direct <summary> child.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_track_srclang(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "track" or _is_hidden_subtree(node):
+            continue
+        kind = (node.attr("kind") or "subtitles").strip().lower()
+        if kind != "subtitles":
+            continue
+        if not (node.attr("srclang") or "").strip():
+            issues.append(_make_issue(
+                "track-srclang",
+                '<track kind="subtitles"> is missing a non-empty srclang attribute.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_aria_braille_equivalent(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        braille_label = (node.attr("aria-braillelabel") or "").strip()
+        if braille_label and braille_label.lower() != "dynamic":
+            has_alt = bool((node.attr("alt") or "").strip())
+            if not _has_accessible_name(node) and not has_alt:
+                issues.append(_make_issue(
+                    "aria-braille-equivalent",
+                    f"<{node.tag}> uses aria-braillelabel without a non-braille accessible name.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+        braille_role = (node.attr("aria-brailleroledescription") or "").strip()
+        if braille_role and braille_role.lower() != "dynamic":
+            if not (node.attr("aria-roledescription") or "").strip():
+                issues.append(_make_issue(
+                    "aria-braille-equivalent",
+                    f"<{node.tag}> uses aria-brailleroledescription without a non-empty aria-roledescription.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+    return issues
+
+
+def _accessible_name_text(node: HtmlNode, id_map: dict[str, HtmlNode]) -> str:
+    aria_label = (node.attr("aria-label") or "").strip()
+    if aria_label:
+        return " ".join(aria_label.split())
+    labelledby = (node.attr("aria-labelledby") or "").strip()
+    if labelledby:
+        if labelledby.lower() == "dynamic":
+            return "dynamic"
+        parts = [id_map[ref].full_text() for ref in labelledby.split() if ref in id_map]
+        joined = " ".join(" ".join(parts).split())
+        if joined:
+            return joined
+    text = node.full_text()
+    if text:
+        return text
+    for child in node.walk():
+        if child.tag == "img" and (child.attr("alt") or "").strip():
+            return " ".join((child.attr("alt") or "").split())
+        if child.tag == "svg":
+            svg_label = (child.attr("aria-label") or "").strip()
+            if svg_label:
+                return " ".join(svg_label.split())
+            for sub in child.children:
+                if sub.tag == "title" and sub.full_text():
+                    return sub.full_text()
+    title = (node.attr("title") or "").strip()
+    return " ".join(title.split()) if title else ""
+
+
+def check_identical_links_same_purpose(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    id_map = _build_id_map(root)
+    seen_by_name: dict[str, tuple[str, int]] = {}
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "a" or not node.has_attr("href") or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) in {"presentation", "none"}:
+            continue
+        if (node.attr("aria-describedby") or "").strip():
+            continue
+        href = (node.attr("href") or "").strip()
+        if not href or href == "#" or href.lower().startswith("javascript:") or href.lower() == "dynamic":
+            continue
+        name = _accessible_name_text(node, id_map)
+        if not name or "dynamic" in name.lower():
+            continue
+        norm_name = name.casefold()
+        prev = seen_by_name.get(norm_name)
+        if prev is None:
+            seen_by_name[norm_name] = (href, node.line)
+        elif prev[0] != href:
+            issues.append(_make_issue(
+                "identical-links-same-purpose",
+                f'Link text "{name}" points to "{href}" but was already used for "{prev[0]}" on line {prev[1]}.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_no_autofocus(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        if not node.has_attr("autofocus") or node.has_attr("disabled"):
+            continue
+        inside_dialog = False
+        curr: HtmlNode | None = node
+        while curr is not None and not curr.tag.startswith("#"):
+            if curr.tag == "dialog" or _primary_role(curr) in {"dialog", "alertdialog"}:
+                inside_dialog = True
+                break
+            curr = curr.parent
+        if not inside_dialog:
+            issues.append(_make_issue(
+                "no-autofocus",
+                f"<{node.tag}> uses autofocus outside a dialog, shifting keyboard focus unexpectedly.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
     "html-lang-valid": check_html_lang_valid,
@@ -4274,6 +4504,12 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "label-empty": check_label_empty,
     "img-alt-placeholder": check_img_alt_placeholder,
     "aria-level-valid": check_aria_level_valid,
+    "region-name": check_region_name,
+    "details-summary": check_details_summary,
+    "track-srclang": check_track_srclang,
+    "aria-braille-equivalent": check_aria_braille_equivalent,
+    "identical-links-same-purpose": check_identical_links_same_purpose,
+    "no-autofocus": check_no_autofocus,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,
