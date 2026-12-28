@@ -158,6 +158,28 @@ def filter_summary_against_baseline(
     return _summarize_reports(filtered_reports)
 
 
+def filter_summary_by_severity(summary: AuditSummary, min_severity: str) -> AuditSummary:
+    """Return a new AuditSummary keeping only issues at or above min_severity."""
+    order = (
+        Severity.CRITICAL.value,
+        Severity.SERIOUS.value,
+        Severity.MODERATE.value,
+        Severity.MINOR.value,
+    )
+    if min_severity not in order:
+        raise ValueError(f"Unknown severity level: {min_severity}")
+    allowed = set(order[: order.index(min_severity) + 1])
+    filtered_reports = [
+        FileReport(
+            file_path=report.file_path,
+            issues=[issue for issue in report.issues if issue.severity.value in allowed],
+            score=calculate_score([issue for issue in report.issues if issue.severity.value in allowed]),
+        )
+        for report in summary.files
+    ]
+    return _summarize_reports(filtered_reports)
+
+
 def scan_path(
     target: Path,
     config: OpenA11yConfig | None = None,

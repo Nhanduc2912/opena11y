@@ -268,6 +268,32 @@ class CliTests(unittest.TestCase):
             self.assertEqual(code_err, 2)
             self.assertIn("Error:", out_err)
 
+    def test_scan_min_severity_triage_and_tabindex_fixable(self) -> None:
+        code_crit, out_crit = self._run(
+            "scan",
+            str(EXAMPLES_DIR / "bad_page.html"),
+            "--min-severity",
+            "critical",
+            "--fail-on",
+            "none",
+            "--format",
+            "json",
+        )
+        self.assertEqual(code_crit, 0)
+        crit_payload = json.loads(out_crit)
+        self.assertGreater(crit_payload["total_issues"], 0)
+        severities = {
+            issue["severity"]
+            for f in crit_payload["files"]
+            for issue in f["issues"]
+        }
+        self.assertEqual(severities, {"critical"})
+
+        code_fixable, out_fixable = self._run("rules", "--fixable", "--format", "json")
+        self.assertEqual(code_fixable, 0)
+        fixable_ids = {item["rule_id"] for item in json.loads(out_fixable)}
+        self.assertIn("tabindex-positive", fixable_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

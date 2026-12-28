@@ -33,7 +33,13 @@ from opena11y.reporters import (
     format_text,
 )
 from opena11y.rules import RULES_REGISTRY
-from opena11y.scanner import filter_summary_against_baseline, load_baseline, scan_path, watch_path
+from opena11y.scanner import (
+    filter_summary_against_baseline,
+    filter_summary_by_severity,
+    load_baseline,
+    scan_path,
+    watch_path,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -105,6 +111,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Path to a saved JSON report; only newly introduced issues are reported and gated.",
+    )
+    scan_cmd.add_argument(
+        "--min-severity",
+        choices=["critical", "serious", "moderate", "minor"],
+        default=None,
+        help="Report and gate only on issues at or above this severity level.",
     )
     scan_cmd.add_argument(
         "--templates",
@@ -216,7 +228,7 @@ def build_parser() -> argparse.ArgumentParser:
     contrast_cmd.add_argument(
         "--check",
         action="store_true",
-        help="Exit non-zero (1) if the color pair fails WCAG AA.",
+        help="Exit non-zero (1) if the color pair fails the selected WCAG threshold.",
     )
 
     init_cmd = subparsers.add_parser("init", help="Create starter .opena11y.json and .opena11yignore files.")
@@ -435,6 +447,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             def _on_watch_result(summary: AuditSummary, changed: list[Path]) -> None:
                 if baseline_counts is not None:
                     summary = filter_summary_against_baseline(summary, baseline_counts)
+                if args.min_severity is not None:
+                    summary = filter_summary_by_severity(summary, args.min_severity)
                 stamp = time.strftime("%H:%M:%S")
                 if changed:
                     names = ", ".join(p.name for p in changed[:3])
@@ -476,6 +490,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if baseline_counts is not None:
                 summary = filter_summary_against_baseline(summary, baseline_counts)
+            if args.min_severity is not None:
+                summary = filter_summary_by_severity(summary, args.min_severity)
         except (FileNotFoundError, ValueError) as exc:
             print(f"Error: {exc}")
             return 2
