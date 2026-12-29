@@ -1060,7 +1060,7 @@ class RuleEngineTests(unittest.TestCase):
         from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
 
         self.assertEqual(set(RULES_REGISTRY.keys()), set(ALL_RULE_CHECKS.keys()))
-        self.assertEqual(len(RULES_REGISTRY), 80)
+        self.assertGreaterEqual(len(RULES_REGISTRY), 80)
 
         bad_html = """<!DOCTYPE html>
         <html lang="en">
@@ -1247,6 +1247,71 @@ class RuleEngineTests(unittest.TestCase):
           <main>
             <button type="button" class="bordered-ok">OK</button>
             <button type="button" class="border-box-fail-avoided">OK</button>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
+    def test_phase15_wcag_rules(self) -> None:
+        from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
+
+        self.assertEqual(set(ALL_RULE_CHECKS), set(RULES_REGISTRY))
+        self.assertEqual(len(RULES_REGISTRY), 86)
+
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 15 Rules</title></head>
+        <body>
+          <main>
+            <input type="text" title="Full name">
+            <table aria-label="Quarterly sales">
+              <caption>Quarterly sales</caption>
+              <tr><th scope="col">Quarter</th><th scope="col">Total</th></tr>
+              <tr><td>Q1</td><td>100</td></tr>
+            </table>
+            <table role="presentation" summary="Layout grid">
+              <tr><th>Header in layout table</th><td headers="h1">Cell</td></tr>
+            </table>
+            <div role="directory"><div role="listitem">Docs</div></div>
+            <label for="email">Email</label>
+            <input id="email" type="email" aria-errormessage="email-err" aria-invalid="false">
+            <span id="email-err">Invalid email</span>
+            <button type="button" disabled tabindex="0">Submit</button>
+            <div role="columnheader" aria-sort="up" aria-relevant="bogus">Col</div>
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("label-title-only"), 1)
+        self.assertEqual(found.count("table-duplicate-name"), 1)
+        self.assertEqual(found.count("presentation-table-semantics"), 3)
+        self.assertEqual(found.count("aria-deprecated-role"), 1)
+        self.assertEqual(found.count("aria-errormessage-invalid"), 1)
+        self.assertEqual(found.count("focusable-disabled"), 1)
+        self.assertEqual(found.count("aria-valid-attr"), 2)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 15 Pass</title></head>
+        <body>
+          <main>
+            <label for="full-name">Full name</label>
+            <input id="full-name" type="text" title="Enter your legal name">
+            <table aria-label="Sales summary">
+              <caption>Quarterly sales breakdown</caption>
+              <tr><th scope="col">Quarter</th><th scope="col">Total</th></tr>
+              <tr><td>Q1</td><td>100</td></tr>
+            </table>
+            <table role="presentation">
+              <tr><td>Left column</td><td>Right column</td></tr>
+            </table>
+            <div role="list"><div role="listitem">Docs</div></div>
+            <label for="email">Email</label>
+            <input id="email" type="email" aria-errormessage="email-err" aria-invalid="true">
+            <span id="email-err">Invalid email</span>
+            <button type="button" disabled>Submit</button>
+            <button type="button" aria-disabled="true" tabindex="0">Save draft</button>
+            <div role="table"><div role="row"><div role="columnheader" aria-sort="ascending" aria-relevant="additions text">Col</div></div></div>
           </main>
         </body>
         </html>"""

@@ -77,7 +77,13 @@ ARIA_ENUM_VALUES: dict[str, frozenset[str]] = {
     "aria-current": frozenset({"page", "step", "location", "date", "time", "true", "false"}),
     "aria-invalid": frozenset({"true", "false", "grammar", "spelling"}),
     "aria-haspopup": frozenset({"false", "true", "menu", "listbox", "tree", "grid", "dialog"}),
+    "aria-sort": frozenset({"ascending", "descending", "none", "other"}),
+    "aria-autocomplete": frozenset({"inline", "list", "both", "none"}),
+    "aria-orientation": frozenset({"horizontal", "vertical", "undefined"}),
 }
+
+_ARIA_RELEVANT_TOKENS: frozenset[str] = frozenset({"additions", "removals", "text", "all"})
+_DEPRECATED_ARIA_ROLES: frozenset[str] = frozenset({"directory"})
 
 ROLE_REQUIRED_ARIA: dict[str, tuple[str, ...]] = {
     "checkbox": ("aria-checked",),
@@ -789,6 +795,54 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="The autofocus attribute moves focus unexpectedly on page load, disorienting keyboard and screen-reader users.",
         suggestion="Remove autofocus from standard page controls (reserve it for modal dialogs when appropriate).",
     ),
+    "label-title-only": RuleInfo(
+        rule_id="label-title-only",
+        title="Form controls should not rely solely on title for their label",
+        wcag="1.3.1 / 3.3.2 (Level A)",
+        severity=Severity.MODERATE,
+        description="Using only a title attribute leaves touch-screen, keyboard, and voice users without a persistent visible label.",
+        suggestion="Add a visible <label for=\"id\"> (or wrapping <label>) instead of relying solely on the title attribute.",
+    ),
+    "table-duplicate-name": RuleInfo(
+        rule_id="table-duplicate-name",
+        title="Data table <caption> must not duplicate summary or aria-label",
+        wcag="1.3.1 (Level A)",
+        severity=Severity.MINOR,
+        description="Identical <caption> and summary/aria-label text causes screen readers to announce the table name twice.",
+        suggestion="Keep <caption> concise and unique, or omit redundant summary/aria-label attributes.",
+    ),
+    "presentation-table-semantics": RuleInfo(
+        rule_id="presentation-table-semantics",
+        title="Presentational layout tables must not use data-table semantics",
+        wcag="1.3.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Using <th>, <caption>, summary, scope, or headers inside a role=\"presentation\"/\"none\" table sends conflicting table semantics.",
+        suggestion="Remove <th>, <caption>, summary, scope, and headers from layout tables, or remove role=\"presentation\"/\"none\" for data tables.",
+    ),
+    "aria-deprecated-role": RuleInfo(
+        rule_id="aria-deprecated-role",
+        title="Avoid deprecated WAI-ARIA roles",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.MINOR,
+        description="Deprecated ARIA roles such as role=\"directory\" are phased out in WAI-ARIA 1.2+ and poorly supported by modern assistive technology.",
+        suggestion="Replace role=\"directory\" with role=\"list\" or native <ul>/<ol> elements.",
+    ),
+    "aria-errormessage-invalid": RuleInfo(
+        rule_id="aria-errormessage-invalid",
+        title="aria-errormessage requires aria-invalid to be active",
+        wcag="3.3.1 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Assistive technologies only expose aria-errormessage when aria-invalid is set to true, grammar, or spelling.",
+        suggestion="Set aria-invalid=\"true\" (or \"grammar\"/\"spelling\") when displaying an error referenced by aria-errormessage.",
+    ),
+    "focusable-disabled": RuleInfo(
+        rule_id="focusable-disabled",
+        title="Disabled form controls must not be keyboard-focusable via tabindex",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Adding a non-negative tabindex to a natively disabled control puts an inoperable element into the Tab order.",
+        suggestion="Remove tabindex from disabled controls (or use aria-disabled=\"true\" if the control should remain focusable).",
+    ),
 }
 
 
@@ -1273,6 +1327,21 @@ def check_aria_valid_attr(root: HtmlNode, file_path: str, lines: list[str]) -> l
                     node.column,
                     lines,
                 ))
+                continue
+            if attr_name == "aria-relevant":
+                val_clean = (attr_val or "").strip().lower()
+                if val_clean == "dynamic":
+                    continue
+                tokens = val_clean.split()
+                if not tokens or any(tok not in _ARIA_RELEVANT_TOKENS for tok in tokens):
+                    issues.append(_make_issue(
+                        "aria-valid-attr",
+                        f"Invalid value '{attr_val or ''}' for aria-relevant on <{node.tag}>.",
+                        file_path,
+                        node.line,
+                        node.column,
+                        lines,
+                    ))
                 continue
             allowed = ARIA_ENUM_VALUES.get(attr_name)
             if allowed is not None:
@@ -4439,6 +4508,199 @@ def check_no_autofocus(root: HtmlNode, file_path: str, lines: list[str]) -> list
     return issues
 
 
+def check_label_title_only(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    all_nodes = root.walk()
+    label_for_ids = _collect_label_for_ids(all_nodes)
+    issues: list[Issue] = []
+    for node in all_nodes:
+        if node.tag not in {"input", "select", "textarea"} or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) in {"presentation", "none"}:
+            continue
+        if node.tag == "input":
+            input_type = (node.attr("type") or "text").strip().lower()
+            if input_type in {"hidden", "submit", "reset", "button", "image"}:
+                continue
+        title = (node.attr("title") or "").strip()
+        if not title:
+            continue
+        node_id = (node.attr("id") or "").strip()
+        has_proper_label = bool(
+            (node.attr("aria-label") or "").strip()
+            or (node.attr("aria-labelledby") or "").strip()
+            or (node_id and node_id in label_for_ids)
+            or _has_ancestor_tag(node, "label")
+        )
+        if not has_proper_label:
+            issues.append(_make_issue(
+                "label-title-only",
+                f"<{node.tag}> relies solely on title='{title}' for its accessible label.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def _direct_table_descendants(table: HtmlNode) -> list[HtmlNode]:
+    """Return descendants belonging directly to table, stopping at nested <table>."""
+    nodes: list[HtmlNode] = []
+    stack = list(table.children)
+    while stack:
+        curr = stack.pop(0)
+        if curr.tag == "table":
+            continue
+        nodes.append(curr)
+        stack[0:0] = curr.children
+    return nodes
+
+
+def check_table_duplicate_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for table in root.walk():
+        if table.tag != "table" or _is_hidden_subtree(table):
+            continue
+        if _primary_role(table) in {"presentation", "none"}:
+            continue
+        table_desc = _direct_table_descendants(table)
+        caption = next((n for n in table_desc if n.tag == "caption" and not _is_hidden_node(n)), None)
+        if caption is None:
+            continue
+        cap_text = " ".join(caption.full_text().split())
+        if not cap_text or "dynamic" in cap_text.lower():
+            continue
+        cap_norm = cap_text.casefold()
+        for attr_name in ("summary", "aria-label"):
+            alt_text = " ".join((table.attr(attr_name) or "").split())
+            if alt_text and alt_text.lower() != "dynamic" and alt_text.casefold() == cap_norm:
+                issues.append(_make_issue(
+                    "table-duplicate-name",
+                    f"<table> <caption> duplicates {attr_name}='{alt_text}'.",
+                    file_path,
+                    table.line,
+                    table.column,
+                    lines,
+                ))
+                break
+    return issues
+
+
+def check_presentation_table_semantics(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for table in root.walk():
+        if table.tag != "table" or _is_hidden_subtree(table):
+            continue
+        role = _primary_role(table)
+        if role not in {"presentation", "none"}:
+            continue
+        if (table.attr("summary") or "").strip():
+            issues.append(_make_issue(
+                "presentation-table-semantics",
+                f'<table role="{role}"> must not define a summary attribute.',
+                file_path,
+                table.line,
+                table.column,
+                lines,
+            ))
+        for desc in _direct_table_descendants(table):
+            if _is_hidden_node(desc):
+                continue
+            if desc.tag in {"caption", "th"}:
+                issues.append(_make_issue(
+                    "presentation-table-semantics",
+                    f'<{desc.tag}> semantic table element used inside <table role="{role}">.',
+                    file_path,
+                    desc.line,
+                    desc.column,
+                    lines,
+                ))
+            elif desc.tag == "td" and (desc.has_attr("scope") or desc.has_attr("headers")):
+                bad_attr = "scope" if desc.has_attr("scope") else "headers"
+                issues.append(_make_issue(
+                    "presentation-table-semantics",
+                    f'<td {bad_attr}> attribute used inside <table role="{role}">.',
+                    file_path,
+                    desc.line,
+                    desc.column,
+                    lines,
+                ))
+    return issues
+
+
+def check_aria_deprecated_role(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        raw_role = (node.attr("role") or "").strip().lower()
+        if not raw_role:
+            continue
+        for token in raw_role.split():
+            if token in _DEPRECATED_ARIA_ROLES:
+                issues.append(_make_issue(
+                    "aria-deprecated-role",
+                    f'<{node.tag}> uses deprecated WAI-ARIA role="{token}".',
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+                break
+    return issues
+
+
+def check_aria_errormessage_invalid(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        err_ref = (node.attr("aria-errormessage") or "").strip()
+        if not err_ref or err_ref.lower() == "dynamic":
+            continue
+        invalid_val = (node.attr("aria-invalid") or "").strip().lower()
+        if invalid_val == "dynamic":
+            continue
+        if invalid_val not in {"true", "grammar", "spelling"}:
+            issues.append(_make_issue(
+                "aria-errormessage-invalid",
+                f'<{node.tag}> uses aria-errormessage="{err_ref}" without aria-invalid="true" (or "grammar"/"spelling").',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+_DISABLED_FORM_TAGS: frozenset[str] = frozenset({"button", "input", "select", "textarea", "fieldset"})
+
+
+def check_focusable_disabled(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag not in _DISABLED_FORM_TAGS or _is_hidden_subtree(node):
+            continue
+        if not node.has_attr("disabled") or not node.has_attr("tabindex"):
+            continue
+        raw_tab = (node.attr("tabindex") or "").strip()
+        if raw_tab.lower() == "dynamic":
+            continue
+        try:
+            if int(raw_tab) >= 0:
+                issues.append(_make_issue(
+                    "focusable-disabled",
+                    f'Disabled <{node.tag}> uses tabindex="{raw_tab}", making an inoperable control keyboard-focusable.',
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+        except ValueError:
+            continue
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
     "html-lang-valid": check_html_lang_valid,
@@ -4515,6 +4777,12 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "aria-braille-equivalent": check_aria_braille_equivalent,
     "identical-links-same-purpose": check_identical_links_same_purpose,
     "no-autofocus": check_no_autofocus,
+    "label-title-only": check_label_title_only,
+    "table-duplicate-name": check_table_duplicate_name,
+    "presentation-table-semantics": check_presentation_table_semantics,
+    "aria-deprecated-role": check_aria_deprecated_role,
+    "aria-errormessage-invalid": check_aria_errormessage_invalid,
+    "focusable-disabled": check_focusable_disabled,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,
