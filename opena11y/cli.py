@@ -447,8 +447,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             def _on_watch_result(summary: AuditSummary, changed: list[Path]) -> None:
                 if baseline_counts is not None:
                     summary = filter_summary_against_baseline(summary, baseline_counts)
-                if args.min_severity is not None:
-                    summary = filter_summary_by_severity(summary, args.min_severity)
+                watch_min_sev = args.min_severity
+                if watch_min_sev is None:
+                    watch_min_sev = load_config(args.target, config_path=args.config).min_severity
+                if watch_min_sev is not None:
+                    summary = filter_summary_by_severity(summary, watch_min_sev)
                 stamp = time.strftime("%H:%M:%S")
                 if changed:
                     names = ", ".join(p.name for p in changed[:3])
@@ -490,8 +493,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if baseline_counts is not None:
                 summary = filter_summary_against_baseline(summary, baseline_counts)
-            if args.min_severity is not None:
-                summary = filter_summary_by_severity(summary, args.min_severity)
+            effective_min_severity = args.min_severity or cfg.min_severity
+            if effective_min_severity is not None:
+                summary = filter_summary_by_severity(summary, effective_min_severity)
         except (FileNotFoundError, ValueError) as exc:
             print(f"Error: {exc}")
             return 2

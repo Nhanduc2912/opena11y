@@ -10,6 +10,8 @@ from pathlib import Path, PurePosixPath
 
 CONFIG_FILENAME = ".opena11y.json"
 IGNORE_FILENAME = ".opena11yignore"
+VALID_FAIL_ON_VALUES = frozenset({"critical", "serious", "moderate", "minor", "none"})
+VALID_SEVERITY_VALUES = frozenset({"critical", "serious", "moderate", "minor"})
 
 
 @dataclass(frozen=True)
@@ -22,6 +24,7 @@ class OpenA11yConfig:
     default_lang: str | None = None
     include_templates: bool = False
     min_score: int | None = None
+    min_severity: str | None = None
     base_dir: Path | None = None
 
 
@@ -60,11 +63,15 @@ def load_config(target: Path, config_path: Path | None = None) -> OpenA11yConfig
     default_lang: str | None = None
     include_templates = False
     min_score: int | None = None
+    min_severity: str | None = None
     base_dir = target.resolve() if target.is_dir() else target.resolve().parent
 
     if cfg_file is not None:
         base_dir = cfg_file.resolve().parent
-        raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+        try:
+            raw = json.loads(cfg_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid {CONFIG_FILENAME} in {cfg_file}: {exc}") from exc
         if not isinstance(raw, dict):
             raise ValueError(f"Invalid {CONFIG_FILENAME}: root JSON value must be an object.")
 
@@ -82,16 +89,27 @@ def load_config(target: Path, config_path: Path | None = None) -> OpenA11yConfig
         if isinstance(ignore_list, list):
             ignores.extend(str(item).strip().rstrip("/") for item in ignore_list if str(item).strip())
 
-        if isinstance(raw.get("failOn"), str):
+        if "failOn" in raw and raw["failOn"] is not None:
+            if not isinstance(raw["failOn"], str) or raw["failOn"].strip().lower() not in VALID_FAIL_ON_VALUES:
+                raise ValueError(
+                    f"Invalid failOn in {cfg_file}: expected one of {sorted(VALID_FAIL_ON_VALUES)}."
+                )
             fail_on = raw["failOn"].strip().lower()
         if isinstance(raw.get("defaultLang"), str):
             default_lang = raw["defaultLang"].strip()
         if isinstance(raw.get("includeTemplates"), bool):
             include_templates = raw["includeTemplates"]
-        if isinstance(raw.get("minScore"), int) and not isinstance(raw.get("minScore"), bool):
+        if "minScore" in raw and raw["minScore"] is not None:
             val = raw["minScore"]
-            if 0 <= val <= 100:
-                min_score = val
+            if not isinstance(val, int) or isinstance(val, bool) or not (0 <= val <= 100):
+                raise ValueError(f"Invalid minScore in {cfg_file}: expected integer between 0 and 100.")
+            min_score = val
+        if "minSeverity" in raw and raw["minSeverity"] is not None:
+            if not isinstance(raw["minSeverity"], str) or raw["minSeverity"].strip().lower() not in VALID_SEVERITY_VALUES:
+                raise ValueError(
+                    f"Invalid minSeverity in {cfg_file}: expected one of {sorted(VALID_SEVERITY_VALUES)}."
+                )
+            min_severity = raw["minSeverity"].strip().lower()
 
     ignore_file = _search_upwards(target, IGNORE_FILENAME)
     if ignore_file is not None:
@@ -104,6 +122,7 @@ def load_config(target: Path, config_path: Path | None = None) -> OpenA11yConfig
         default_lang=default_lang,
         include_templates=include_templates,
         min_score=min_score,
+        min_severity=min_severity,
         base_dir=base_dir,
     )
 

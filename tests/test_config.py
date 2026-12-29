@@ -96,6 +96,41 @@ class ConfigAndIgnoreTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("No safe auto-fixes needed.", buf.getvalue())
 
+    def test_config_validation_and_min_severity(self) -> None:
+        (self.root / ".opena11y.json").write_text(
+            json.dumps({"minSeverity": "critical", "failOn": "none"}),
+            encoding="utf-8",
+        )
+        cfg = load_config(self.root)
+        self.assertEqual(cfg.min_severity, "critical")
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = main(["scan", str(self.root), "--format", "json"])
+        self.assertEqual(code, 0)
+        payload = json.loads(buf.getvalue())
+        severities = {
+            issue["severity"]
+            for file_entry in payload["files"]
+            for issue in file_entry["issues"]
+        }
+        self.assertEqual(severities, {"critical"})
+
+        for bad_payload in (
+            '{"failOn": "bogus"}',
+            '{"minScore": 150}',
+            '{"minSeverity": "warning"}',
+            "{invalid-json",
+        ):
+            (self.root / ".opena11y.json").write_text(bad_payload, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(self.root)
+            err_buf = io.StringIO()
+            with redirect_stdout(err_buf):
+                err_code = main(["scan", str(self.root)])
+            self.assertEqual(err_code, 2)
+            self.assertIn("Error:", err_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

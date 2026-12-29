@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from pathlib import PurePosixPath
 
 from opena11y import __version__
+from opena11y.fixer import AUTO_FIXABLE_RULES
 from opena11y.models import AuditSummary, FileFixPreview, RuleInfo, Severity
 from opena11y.rules import RULES_REGISTRY
 
@@ -273,11 +274,13 @@ def format_sarif(summary: AuditSummary) -> str:
             "name": rule.rule_id,
             "shortDescription": {"text": rule.title},
             "fullDescription": {"text": rule.description},
+            "helpUri": "https://www.w3.org/WAI/WCAG22/quickref/",
             "help": {"text": f"WCAG {rule.wcag}: {rule.suggestion}"},
             "defaultConfiguration": {"level": _sarif_level(rule.severity)},
             "properties": {
                 "tags": ["accessibility", "wcag", f"wcag-{rule.wcag.split()[0]}"],
                 "severity": rule.severity.value,
+                "fixable": rule.rule_id in AUTO_FIXABLE_RULES,
             },
         }
         for rule in rule_list
@@ -485,6 +488,7 @@ def format_html(summary: AuditSummary) -> str:
       <div class="filters" role="group" aria-label="Filter issues by severity">
         <button type="button" class="filter-btn sev-btn" aria-pressed="true" data-filter="all">All ({summary.total_issues})</button>
         {filter_buttons}
+        <button type="button" class="filter-btn" id="toggle-passing" aria-pressed="false">Hide passing</button>
         <button type="button" class="filter-btn" id="reset-filters">Reset</button>
         <div class="search-box">
           <label for="issue-search">Search</label>
@@ -501,6 +505,7 @@ def format_html(summary: AuditSummary) -> str:
     (function () {{
       var activeSeverity = 'all';
       var activeRule = '';
+      var hidePassing = false;
       var searchInput = document.getElementById('issue-search');
       var statusEl = document.getElementById('filter-status');
       var emptyMsgEl = document.getElementById('empty-filter-msg');
@@ -513,7 +518,7 @@ def format_html(summary: AuditSummary) -> str:
         document.querySelectorAll('[data-file-card]').forEach(function (card) {{
           var rows = card.querySelectorAll('tr[data-severity]');
           if (!rows.length) {{
-            var hideEmptyCard = activeSeverity !== 'all' || Boolean(activeRule) || Boolean(query);
+            var hideEmptyCard = hidePassing || activeSeverity !== 'all' || Boolean(activeRule) || Boolean(query);
             card.hidden = hideEmptyCard;
             if (!hideEmptyCard) {{ visibleCards += 1; }}
             return;
@@ -576,12 +581,23 @@ def format_html(summary: AuditSummary) -> str:
         }});
       }}
 
+      var passingBtn = document.getElementById('toggle-passing');
+      if (passingBtn) {{
+        passingBtn.addEventListener('click', function () {{
+          hidePassing = !hidePassing;
+          passingBtn.setAttribute('aria-pressed', String(hidePassing));
+          applyFilters();
+        }});
+      }}
+
       var resetBtn = document.getElementById('reset-filters');
       if (resetBtn) {{
         resetBtn.addEventListener('click', function () {{
           activeSeverity = 'all';
           activeRule = '';
+          hidePassing = false;
           if (searchInput) {{ searchInput.value = ''; }}
+          if (passingBtn) {{ passingBtn.setAttribute('aria-pressed', 'false'); }}
           document.querySelectorAll('[data-filter]').forEach(function (other) {{
             other.setAttribute('aria-pressed', String(other.getAttribute('data-filter') === 'all'));
           }});
