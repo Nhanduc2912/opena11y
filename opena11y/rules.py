@@ -843,6 +843,54 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="Adding a non-negative tabindex to a natively disabled control puts an inoperable element into the Tab order.",
         suggestion="Remove tabindex from disabled controls (or use aria-disabled=\"true\" if the control should remain focusable).",
     ),
+    "native-aria-conflict": RuleInfo(
+        rule_id="native-aria-conflict",
+        title="ARIA state attributes must not contradict native HTML attributes",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Contradictory pairs such as disabled with aria-disabled='false' or required with aria-required='false' confuse assistive technologies.",
+        suggestion="Remove the redundant ARIA state attribute or align it with the native HTML attribute.",
+    ),
+    "aria-allowed-attr": RuleInfo(
+        rule_id="aria-allowed-attr",
+        title="Role-specific ARIA attributes must match the element's role",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Using ARIA widget/state attributes (such as aria-checked, aria-pressed, or aria-selected) on an incompatible role breaks assistive tech semantics.",
+        suggestion="Use only ARIA attributes supported by the element's explicit or implicit WAI-ARIA role.",
+    ),
+    "canvas-alt": RuleInfo(
+        rule_id="canvas-alt",
+        title="<canvas> elements must provide accessible fallback content",
+        wcag="1.1.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Screen readers cannot inspect bitmap graphics drawn on <canvas> without fallback text or an accessible label.",
+        suggestion="Add descriptive fallback content inside <canvas>...</canvas>, set aria-label/aria-labelledby, or mark decorative canvases aria-hidden=\"true\".",
+    ),
+    "select-option-empty": RuleInfo(
+        rule_id="select-option-empty",
+        title="<option> elements inside <select> must have a non-empty label",
+        wcag="1.3.1 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="An empty <option> provides no text for screen-reader users navigating dropdown choices.",
+        suggestion="Provide visible text inside <option>...</option> or a non-empty label attribute.",
+    ),
+    "table-caption-empty": RuleInfo(
+        rule_id="table-caption-empty",
+        title="Table <caption> elements must not be empty",
+        wcag="1.3.1 (Level A)",
+        severity=Severity.MODERATE,
+        description="An empty <caption> announces a nameless table caption to screen-reader users.",
+        suggestion="Provide concise text inside <caption>...</caption> describing the table, or remove the empty <caption> element.",
+    ),
+    "bdo-dir": RuleInfo(
+        rule_id="bdo-dir",
+        title="<bdo> elements must specify dir='ltr' or dir='rtl'",
+        wcag="1.3.2 (Level A)",
+        severity=Severity.MODERATE,
+        description="The bidirectional override element <bdo> requires dir='ltr' or dir='rtl' to establish explicit reading order.",
+        suggestion="Add dir=\"ltr\" or dir=\"rtl\" to the <bdo> element.",
+    ),
 }
 
 
@@ -4732,6 +4780,261 @@ def check_focusable_disabled(root: HtmlNode, file_path: str, lines: list[str]) -
     return issues
 
 
+def check_native_aria_conflict(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    state_pairs = (
+        ("disabled", "aria-disabled"),
+        ("required", "aria-required"),
+        ("readonly", "aria-readonly"),
+        ("hidden", "aria-hidden"),
+    )
+    for node in root.walk():
+        if node.tag.startswith("#"):
+            continue
+        if node.parent is not None and _is_hidden_subtree(node.parent):
+            continue
+        if (node.attr("aria-hidden") or "").strip().lower() == "true":
+            continue
+        for native_attr, aria_attr in state_pairs:
+            if node.has_attr(native_attr):
+                aria_val = (node.attr(aria_attr) or "").strip().lower()
+                if aria_val == "false":
+                    issues.append(_make_issue(
+                        "native-aria-conflict",
+                        f'<{node.tag}> has native {native_attr} attribute conflicting with {aria_attr}="false".',
+                        file_path,
+                        node.line,
+                        node.column,
+                        lines,
+                    ))
+        if (
+            node.tag == "input"
+            and (node.attr("type") or "").strip().lower() in {"checkbox", "radio"}
+            and node.has_attr("checked")
+            and (node.attr("aria-checked") or "").strip().lower() == "false"
+        ):
+            issues.append(_make_issue(
+                "native-aria-conflict",
+                '<input> has native checked attribute conflicting with aria-checked="false".',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+_ARIA_ATTR_ALLOWED_ROLES: dict[str, frozenset[str]] = {
+    "aria-pressed": frozenset({"button"}),
+    "aria-checked": frozenset({
+        "checkbox", "menuitemcheckbox", "menuitemradio", "option", "radio", "switch", "treeitem",
+    }),
+    "aria-selected": frozenset({
+        "columnheader", "gridcell", "option", "row", "rowheader", "tab", "treeitem",
+    }),
+    "aria-sort": frozenset({"columnheader", "rowheader"}),
+    "aria-valuenow": frozenset({"meter", "progressbar", "scrollbar", "separator", "slider", "spinbutton"}),
+    "aria-valuemin": frozenset({"meter", "progressbar", "scrollbar", "separator", "slider", "spinbutton"}),
+    "aria-valuemax": frozenset({"meter", "progressbar", "scrollbar", "separator", "slider", "spinbutton"}),
+    "aria-valuetext": frozenset({"meter", "progressbar", "scrollbar", "separator", "slider", "spinbutton"}),
+    "aria-multiline": frozenset({"searchbox", "textbox"}),
+    "aria-multiselectable": frozenset({"grid", "listbox", "tablist", "tree", "treegrid"}),
+    "aria-orientation": frozenset({
+        "listbox", "menu", "menubar", "radiogroup", "scrollbar",
+        "separator", "slider", "tablist", "toolbar", "tree", "treegrid",
+    }),
+    "aria-autocomplete": frozenset({"combobox", "searchbox", "textbox"}),
+    "aria-placeholder": frozenset({"combobox", "searchbox", "spinbutton", "textbox"}),
+}
+
+
+def _effective_aria_role(node: HtmlNode) -> str | None:
+    explicit = _primary_role(node)
+    if explicit:
+        return None if explicit == "dynamic" else explicit
+    tag = node.tag
+    if tag in {"button", "summary"}:
+        return "button"
+    if tag == "input":
+        itype = (node.attr("type") or "text").strip().lower()
+        if itype in {"button", "submit", "reset", "image"}:
+            return "button"
+        if itype == "checkbox":
+            return "checkbox"
+        if itype == "radio":
+            return "radio"
+        if itype == "range":
+            return "slider"
+        if itype == "number":
+            return "spinbutton"
+        if itype == "search":
+            return "combobox" if node.has_attr("list") else "searchbox"
+        if itype in {"text", "email", "tel", "url", "password", ""}:
+            return "combobox" if node.has_attr("list") else "textbox"
+        return ""
+    if tag == "textarea":
+        return "textbox"
+    if tag == "select":
+        if node.has_attr("multiple"):
+            return "listbox"
+        raw_size = (node.attr("size") or "").strip()
+        try:
+            if raw_size and int(raw_size) > 1:
+                return "listbox"
+        except ValueError:
+            pass
+        return "combobox"
+    if tag == "option":
+        return "option"
+    if tag == "meter":
+        return "meter"
+    if tag == "progress":
+        return "progressbar"
+    if tag == "hr":
+        return "separator"
+    if tag == "th":
+        return "columnheader"
+    if tag == "td":
+        anc = node.parent
+        while anc is not None:
+            if anc.tag == "table":
+                return "gridcell" if _primary_role(anc) in {"grid", "treegrid"} else "cell"
+            anc = anc.parent
+        return "cell"
+    if tag == "tr":
+        return "row"
+    if tag in {"ul", "ol", "menu"}:
+        return "list"
+    if tag == "li":
+        return "listitem"
+    if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+        return "heading"
+    if tag in {"a", "area"} and node.has_attr("href"):
+        return "link"
+    if tag == "img":
+        return "img"
+    if tag == "nav":
+        return "navigation"
+    if tag == "main":
+        return "main"
+    if tag == "aside":
+        return "complementary"
+    if tag == "dialog":
+        return "dialog"
+    return ""
+
+
+def check_aria_allowed_attr(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        eff_role = _effective_aria_role(node)
+        if eff_role is None:
+            continue
+        for attr_name in sorted(node.attrs):
+            allowed_roles = _ARIA_ATTR_ALLOWED_ROLES.get(attr_name)
+            if allowed_roles is None:
+                continue
+            raw_val = (node.attr(attr_name) or "").strip().lower()
+            if raw_val == "dynamic":
+                continue
+            if eff_role not in allowed_roles:
+                role_desc = f'role="{eff_role}"' if eff_role else f"<{node.tag}> (no matching ARIA role)"
+                issues.append(_make_issue(
+                    "aria-allowed-attr",
+                    f"{attr_name} is not allowed on {role_desc}.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+    return issues
+
+
+def check_canvas_alt(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "canvas" or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) in {"presentation", "none"}:
+            continue
+        if not _has_accessible_name(node):
+            issues.append(_make_issue(
+                "canvas-alt",
+                "<canvas> element has no accessible fallback content or label.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_select_option_empty(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "option" or _is_hidden_subtree(node):
+            continue
+        if not _has_ancestor_tag(node, "select") or _has_ancestor_tag(node, "datalist"):
+            continue
+        if _primary_role(node) in {"presentation", "none"}:
+            continue
+        label_attr = (node.attr("label") or "").strip()
+        if not label_attr and not node.full_text():
+            issues.append(_make_issue(
+                "select-option-empty",
+                "<option> inside <select> has no visible text or label attribute.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_table_caption_empty(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for table in root.walk():
+        if table.tag != "table" or _is_hidden_subtree(table):
+            continue
+        if _primary_role(table) in {"presentation", "none"}:
+            continue
+        for desc in _direct_table_descendants(table):
+            if desc.tag != "caption" or _is_hidden_node(desc):
+                continue
+            if not _has_accessible_name(desc):
+                issues.append(_make_issue(
+                    "table-caption-empty",
+                    "<table> contains an empty <caption> element.",
+                    file_path,
+                    desc.line,
+                    desc.column,
+                    lines,
+                ))
+    return issues
+
+
+def check_bdo_dir(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "bdo" or _is_hidden_subtree(node):
+            continue
+        raw_dir = (node.attr("dir") or "").strip().lower()
+        if raw_dir == "dynamic":
+            continue
+        if raw_dir not in {"ltr", "rtl"}:
+            issues.append(_make_issue(
+                "bdo-dir",
+                '<bdo> element is missing a valid dir="ltr" or dir="rtl" attribute.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
     "html-lang-valid": check_html_lang_valid,
@@ -4814,6 +5117,12 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "aria-deprecated-role": check_aria_deprecated_role,
     "aria-errormessage-invalid": check_aria_errormessage_invalid,
     "focusable-disabled": check_focusable_disabled,
+    "native-aria-conflict": check_native_aria_conflict,
+    "aria-allowed-attr": check_aria_allowed_attr,
+    "canvas-alt": check_canvas_alt,
+    "select-option-empty": check_select_option_empty,
+    "table-caption-empty": check_table_caption_empty,
+    "bdo-dir": check_bdo_dir,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,

@@ -1256,7 +1256,7 @@ class RuleEngineTests(unittest.TestCase):
         from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
 
         self.assertEqual(set(ALL_RULE_CHECKS), set(RULES_REGISTRY))
-        self.assertEqual(len(RULES_REGISTRY), 86)
+        self.assertEqual(len(RULES_REGISTRY), 92)
 
         bad_html = """<!DOCTYPE html>
         <html lang="en">
@@ -1350,6 +1350,67 @@ class RuleEngineTests(unittest.TestCase):
                 ("target-size", 20),
             ],
         )
+
+    def test_phase15_part2_wcag_and_aria_rules(self) -> None:
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 15 Part 2</title></head>
+        <body>
+          <main>
+            <button type="button" disabled aria-disabled="false">Save</button>
+            <input type="checkbox" aria-label="Agree" checked aria-checked="false">
+            <div hidden aria-hidden="false">Secret</div>
+            <div role="tab" aria-checked="true">Tab 1</div>
+            <span aria-pressed="true">Not a button</span>
+            <canvas width="100" height="40"></canvas>
+            <label for="country">Country</label>
+            <select id="country">
+              <option value="vn">Vietnam</option>
+              <option value="empty"></option>
+            </select>
+            <table>
+              <caption></caption>
+              <tr><th scope="col">Col</th></tr>
+              <tr><td>Val</td></tr>
+            </table>
+            <bdo dir="auto">12345</bdo>
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("native-aria-conflict"), 3)
+        self.assertEqual(found.count("aria-allowed-attr"), 2)
+        self.assertEqual(found.count("canvas-alt"), 1)
+        self.assertEqual(found.count("select-option-empty"), 1)
+        self.assertEqual(found.count("table-caption-empty"), 1)
+        self.assertEqual(found.count("bdo-dir"), 1)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 15 Part 2 Pass</title></head>
+        <body>
+          <main>
+            <button type="button" disabled aria-disabled="true" aria-pressed="false">Save</button>
+            <input type="checkbox" aria-label="Agree" checked aria-checked="true">
+            <canvas width="100" height="40"><p>Sales chart for Q4</p></canvas>
+            <canvas width="20" height="20" aria-hidden="true"></canvas>
+            <label for="city">City</label>
+            <select id="city">
+              <option value="hcm">Ho Chi Minh City</option>
+              <option value="hn" label="Hanoi"></option>
+            </select>
+            <input type="text" aria-label="Browser" list="browsers">
+            <datalist id="browsers"><option value="Firefox"></option></datalist>
+            <table>
+              <caption>Monthly Revenue</caption>
+              <tr><th scope="col">Month</th></tr>
+              <tr><td>Jan</td></tr>
+            </table>
+            <bdo dir="rtl">12345</bdo>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
 
 
 if __name__ == "__main__":
