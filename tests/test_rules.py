@@ -1317,6 +1317,40 @@ class RuleEngineTests(unittest.TestCase):
         </html>"""
         self.assertEqual(self._rule_ids(good_html), [])
 
+    def test_css_cascade_order_shorthand_override_and_transparent_inherit(self) -> None:
+        html_doc = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Cascade Order</title>
+          <style>
+            .card { background-color: #111111; color: #ffffff; }
+            .card.ghost { background-color: transparent; color: #bbbbbb; }
+            .panel { background-color: #0f172a; color: #f8fafc; }
+            .panel.light { background: #ffffff; color: inherit; }
+            .btn { padding: 12px; padding-top: 10px; }
+            .btn.compact { padding: 2px; width: 16px; height: 16px; }
+            .flat-link { color: #1e293b; text-decoration: none; }
+            .flat-link.restored { text-decoration-line: underline; }
+          </style>
+        </head>
+        <body>
+          <main style="color: #111111; background-color: #ffffff;">
+            <div class="card ghost"><p>Transparent resets to parent white bg, #bbbbbb fails</p></div>
+            <div class="panel light"><p>Background shorthand overrides background-color and inherits dark fg</p></div>
+            <button type="button" class="btn compact">OK</button>
+            <p>Read our <a href="/docs" class="flat-link restored">documentation</a> for details.</p>
+          </main>
+        </body>
+        </html>"""
+        issues = run_rules(parse_html(html_doc), "test.html", html_doc)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in issues],
+            [
+                ("color-contrast", 18),
+                ("target-size", 20),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

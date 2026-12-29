@@ -1471,10 +1471,11 @@ def meets_wcag_aaa(ratio: float, large_text: bool = False) -> bool:
 
 
 def _merge_declaration(target: dict[str, str], prop: str, val: str) -> None:
-    """Merge a CSS declaration into target, preserving earlier !important values."""
+    """Merge a CSS declaration into target, preserving earlier !important values and cascade order."""
     existing = target.get(prop)
     if existing is not None and is_important_value(existing) and not is_important_value(val):
         return
+    target.pop(prop, None)
     target[prop] = val
 
 

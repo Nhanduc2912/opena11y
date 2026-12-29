@@ -2140,19 +2140,27 @@ def _node_css_declarations(node: HtmlNode, sheet_rules: dict[str, dict[str, str]
     for _, _, rule_decls in matched:
         for prop, val in rule_decls.items():
             if is_important_value(val):
+                important_decls.pop(prop, None)
                 important_decls[prop] = strip_important(val)
             else:
+                normal_decls.pop(prop, None)
                 normal_decls[prop] = val
 
     inline = node.attr("style")
     if inline:
         for prop, val in parse_declarations(inline).items():
             if is_important_value(val):
+                important_decls.pop(prop, None)
                 important_decls[prop] = strip_important(val)
             else:
+                normal_decls.pop(prop, None)
                 normal_decls[prop] = val
 
-    return {**normal_decls, **important_decls}
+    merged = dict(normal_decls)
+    for prop, val in important_decls.items():
+        merged.pop(prop, None)
+        merged[prop] = val
+    return merged
 
 
 def _extract_font_props(decls: dict[str, str]) -> tuple[str | None, str | None]:
@@ -2232,6 +2240,58 @@ def _walk_nodes_with_decls(
     ]
 
 
+def _resolve_node_fg_bg(
+    decls: dict[str, str],
+    inherited_fg: RGBA,
+    inherited_bg: RGBA,
+    has_explicit_color: bool,
+) -> tuple[RGBA, RGBA, bool]:
+    """Resolve effective foreground and background RGBA colors for a node in CSS cascade order."""
+    fg = inherited_fg
+    bg = inherited_bg
+    explicit = has_explicit_color
+
+    if "color" in decls:
+        c_clean = _clean_css_val(decls["color"])
+        if c_clean == "inherit":
+            fg = inherited_fg
+            explicit = True
+        elif c_clean == "initial":
+            fg = BLACK
+            explicit = True
+        else:
+            parsed_fg = parse_color(decls["color"], current_color=inherited_fg)
+            if parsed_fg is not None:
+                fg = parsed_fg
+                explicit = True
+
+    for prop, val in decls.items():
+        if prop not in {"background-color", "background"}:
+            continue
+        b_clean = _clean_css_val(val)
+        if b_clean == "inherit":
+            bg = inherited_bg
+            explicit = True
+            continue
+        if prop == "background" and b_clean in {"none", "transparent"}:
+            bg = inherited_bg
+            continue
+        parsed_bg = (
+            parse_color(val, current_color=fg)
+            if prop == "background-color"
+            else parse_background_color(val, current_color=fg)
+        )
+        if parsed_bg is None:
+            continue
+        if parsed_bg.a <= 0.0:
+            bg = inherited_bg
+        else:
+            bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
+            explicit = True
+
+    return fg, bg, explicit
+
+
 def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     sheet_rules = _collect_stylesheet_rules(root, file_path)
     root_vars = collect_root_variables(sheet_rules)
@@ -2267,9 +2327,7 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
             elif vis_val == "visible":
                 visible = True
 
-        fg = inherited_fg
-        bg = inherited_bg
-        explicit = has_explicit_color
+        fg, bg, explicit = _resolve_node_fg_bg(decls, inherited_fg, inherited_bg, has_explicit_color)
         opacity = inherited_opacity
         node_font_px = _resolve_node_font_px(decls, parent_font_px, root_font_px)
 
@@ -2282,23 +2340,6 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
 
         if opacity <= 0.0:
             return
-
-        if "color" in decls:
-            parsed_fg = parse_color(decls["color"], current_color=inherited_fg)
-            if parsed_fg is not None:
-                fg = parsed_fg
-                explicit = True
-
-        if "background-color" in decls:
-            parsed_bg = parse_color(decls["background-color"], current_color=fg)
-            if parsed_bg is not None and parsed_bg.a > 0.0:
-                bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
-                explicit = True
-        elif "background" in decls:
-            parsed_bg = parse_background_color(decls["background"], current_color=fg)
-            if parsed_bg is not None and parsed_bg.a > 0.0:
-                bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
-                explicit = True
 
         merged_font = dict(inherited_font)
         sh_size, sh_weight = _extract_font_props(decls)
@@ -4104,20 +4145,7 @@ def check_link_in_text_block(root: HtmlNode, file_path: str, lines: list[str]) -
             elif vis == "visible":
                 vis_hidden = False
 
-        fg = inherited_fg
-        if "color" in decls:
-            parsed_fg = parse_color(decls["color"], current_color=inherited_fg)
-            if parsed_fg is not None:
-                fg = parsed_fg
-        bg = inherited_bg
-        if "background-color" in decls:
-            parsed_bg = parse_color(decls["background-color"], current_color=fg)
-            if parsed_bg is not None and parsed_bg.a > 0.0:
-                bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
-        elif "background" in decls:
-            parsed_bg = parse_background_color(decls["background"], current_color=fg)
-            if parsed_bg is not None and parsed_bg.a > 0.0:
-                bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
+        fg, bg, _ = _resolve_node_fg_bg(decls, inherited_fg, inherited_bg, False)
 
         node_visual[id(node)] = (decls, fg, bg, vis_hidden)
         for child in node.children:
@@ -4141,7 +4169,10 @@ def check_link_in_text_block(root: HtmlNode, file_path: str, lines: list[str]) -
         if not link_text or len(block_text) <= len(link_text) + 1:
             continue
 
-        td_val = _clean_css_val(link_decls.get("text-decoration-line") or link_decls.get("text-decoration") or "")
+        td_val = ""
+        for prop, val in link_decls.items():
+            if prop in {"text-decoration", "text-decoration-line"}:
+                td_val = _clean_css_val(val)
         td_tokens = td_val.split()
         if "none" not in td_tokens or "underline" in td_tokens:
             continue

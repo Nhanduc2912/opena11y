@@ -446,6 +446,10 @@ class ContrastTests(unittest.TestCase):
             (0.0, 6.0, 1.0, 4.0),
         )
 
+        # Duplicate property in parse_declarations must move to latest cascade position
+        reordered = parse_declarations("padding: 12px; padding-top: 2px; padding: 8px;")
+        self.assertEqual(parse_padding_px(reordered), (8.0, 8.0, 8.0, 8.0))
+
 
 if __name__ == "__main__":
     unittest.main()
