@@ -18,6 +18,7 @@ from opena11y.contrast import (
     meets_wcag_aa,
     meets_wcag_aaa,
     parse_background_color,
+    parse_border_width_px,
     parse_color,
     parse_css_length_px,
     parse_declarations,
@@ -409,6 +410,40 @@ class ContrastTests(unittest.TestCase):
                 "padding-block-end": "14px",
             }),
             (2.0, 2.0, 14.0, 10.0),
+        )
+
+    def test_css_container_scope_quoted_decls_and_border_width(self) -> None:
+        decls = parse_declarations(
+            'background: url("data:image/svg+xml;utf8,<svg></svg>") center / cover no-repeat lab(98% 0 0 / 0.9); color: #111111;'
+        )
+        self.assertEqual(decls["color"], "#111111")
+        bg = parse_background_color(decls["background"])
+        self.assertIsNotNone(bg)
+        assert bg is not None
+        self.assertGreater(bg.r, 240)
+        self.assertAlmostEqual(bg.a, 0.9, places=2)
+
+        css = """
+        @container (min-width: 400px) {
+          .tile { color: #bbbbbb; background-color: #ffffff; }
+        }
+        @scope (.card) to (.slot) {
+          p { color: #aaaaaa; background-color: #ffffff; }
+          &:hover { color: #000000; }
+        }
+        """
+        rules = parse_stylesheet_rules(css)
+        self.assertEqual(rules[".tile"]["color"], "#bbbbbb")
+        self.assertEqual(rules[".card p"]["color"], "#aaaaaa")
+        self.assertEqual(rules[".card:hover"]["color"], "#000000")
+
+        self.assertEqual(
+            parse_border_width_px({"border": "2px solid #000"}),
+            (2.0, 2.0, 2.0, 2.0),
+        )
+        self.assertEqual(
+            parse_border_width_px({"border": "thin solid #000", "border-inline-width": "4px 6px", "border-top": "none"}),
+            (0.0, 6.0, 1.0, 4.0),
         )
 
 

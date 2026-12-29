@@ -1413,7 +1413,7 @@ def parse_background_color(value: str, current_color: RGBA | None = None) -> RGB
         return _parse_gradient_color(final_layer, current_color=current_color)
     for tok in split_css_tokens(final_layer):
         low = tok.lower()
-        if low in _BG_KEYWORDS or low.startswith("url(") or "/" in tok and not low.startswith(("rgb", "hsl", "hwb", "okl", "color-mix")):
+        if low in _BG_KEYWORDS or low.startswith("url(") or ("/" in tok and "(" not in tok):
             continue
         parsed = parse_color(tok, current_color=current_color)
         if parsed is not None:
@@ -1478,11 +1478,43 @@ def _merge_declaration(target: dict[str, str], prop: str, val: str) -> None:
     target[prop] = val
 
 
+def _split_css_declarations(css_block: str) -> list[str]:
+    """Split CSS declarations on ';' outside quotes and parentheses."""
+    items: list[str] = []
+    depth = 0
+    in_quote: str | None = None
+    start = 0
+    i = 0
+    n = len(css_block)
+    while i < n:
+        ch = css_block[i]
+        if in_quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+        else:
+            if ch in ("'", '"'):
+                in_quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth = max(0, depth - 1)
+            elif ch == ";" and depth == 0:
+                items.append(css_block[start:i])
+                start = i + 1
+        i += 1
+    if start < n:
+        items.append(css_block[start:])
+    return items
+
+
 def parse_declarations(css_block: str) -> dict[str, str]:
     """Parse CSS property declarations from an inline style or rule block."""
     decls: dict[str, str] = {}
     cleaned = _STYLE_COMMENT_RE.sub("", css_block)
-    for item in cleaned.split(";"):
+    for item in _split_css_declarations(cleaned):
         if ":" not in item:
             continue
         prop, val = item.split(":", 1)
@@ -1829,6 +1861,19 @@ def _resolve_nested_selector(parent_sel: str, child_sel: str) -> str:
     return f"{parent_sel} {child_clean}"
 
 
+def _extract_scope_roots(prelude: str) -> list[str]:
+    """Extract scope root selectors from '@scope (<root>) [to (<limit>)]'."""
+    rest = prelude[len("@scope"):].strip()
+    if not rest or not rest.startswith("("):
+        return [""]
+    close_idx = _find_matching_paren(rest, 0)
+    if close_idx == -1:
+        return [""]
+    inner = rest[1:close_idx].strip()
+    roots = [_normalize_selector(sel) for sel in _split_top_level_selectors(inner) if sel.strip()]
+    return roots or [""]
+
+
 def parse_stylesheet_rules(css_text: str) -> dict[str, dict[str, str]]:
     """Extract selector -> declarations mapping from CSS text, respecting @-rule scopes and CSS nesting."""
     rules: dict[str, dict[str, str]] = {}
@@ -1849,7 +1894,17 @@ def parse_stylesheet_rules(css_text: str) -> dict[str, dict[str, str]]:
         if prelude_lower.startswith("@"):
             if _should_skip_at_rule(prelude_lower):
                 return
-            if prelude_lower.startswith(("@media", "@layer", "@supports")):
+            if prelude_lower.startswith("@scope"):
+                if parent_sel is None:
+                    for scope_root in _extract_scope_roots(prelude):
+                        _collect(body_stripped, parent_sel=scope_root or None)
+                else:
+                    decl_text, nested_blocks = _split_rule_body(body_stripped)
+                    _merge_rule_decls(parent_sel, parse_declarations(decl_text))
+                    for n_prelude, n_body in nested_blocks:
+                        _collect_block(n_prelude, n_body, parent_sel=parent_sel)
+                return
+            if prelude_lower.startswith(("@media", "@layer", "@supports", "@container")):
                 if parent_sel is None:
                     _collect(body_stripped, parent_sel=None)
                 else:
@@ -2200,6 +2255,135 @@ def suggest_accessible_foreground(
         return None
     candidates.sort(key=lambda item: item[1])
     return candidates[0][0]
+
+
+_BORDER_WIDTH_KEYWORDS: dict[str, float] = {
+    "thin": 1.0,
+    "medium": 3.0,
+    "thick": 5.0,
+}
+
+
+def _parse_border_width_token(
+    token: str,
+    *,
+    rem_px: float = 16.0,
+    em_px: float = 16.0,
+) -> float | None:
+    low = _IMPORTANT_RE.sub("", token.strip()).strip().lower()
+    if not low:
+        return None
+    if low in _BORDER_WIDTH_KEYWORDS:
+        return _BORDER_WIDTH_KEYWORDS[low]
+    return parse_css_length_px(low, rem_px=rem_px, em_px=em_px)
+
+
+def _extract_border_shorthand_px(
+    raw_val: str,
+    *,
+    rem_px: float = 16.0,
+    em_px: float = 16.0,
+) -> float | None:
+    cleaned = _IMPORTANT_RE.sub("", raw_val.strip()).strip()
+    if not cleaned:
+        return None
+    tokens = split_css_tokens(cleaned)
+    lower_tokens = [tok.lower() for tok in tokens]
+    if any(tok in {"none", "hidden"} for tok in lower_tokens):
+        return 0.0
+    for tok in tokens:
+        parsed = _parse_border_width_token(tok, rem_px=rem_px, em_px=em_px)
+        if parsed is not None:
+            return max(0.0, parsed)
+    return None
+
+
+def parse_border_width_px(
+    decls: dict[str, str],
+    *,
+    rem_px: float = 16.0,
+    em_px: float = 16.0,
+) -> tuple[float, float, float, float]:
+    """Return (top, right, bottom, left) border widths in CSS pixels from physical and logical declarations."""
+    top = right = bottom = left = 0.0
+
+    def _parse_width_tokens(raw_val: str) -> list[float] | None:
+        cleaned = _IMPORTANT_RE.sub("", raw_val.strip()).strip()
+        if not cleaned:
+            return None
+        parsed = [_parse_border_width_token(tok, rem_px=rem_px, em_px=em_px) for tok in split_css_tokens(cleaned)]
+        if not parsed or any(v is None for v in parsed):
+            return None
+        return [max(0.0, v) for v in parsed if v is not None]
+
+    for prop, raw_val in decls.items():
+        if prop == "border":
+            val = _extract_border_shorthand_px(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                top = right = bottom = left = val
+        elif prop == "border-width":
+            vals = _parse_width_tokens(raw_val)
+            if vals:
+                if len(vals) == 1:
+                    top = right = bottom = left = vals[0]
+                elif len(vals) == 2:
+                    top = bottom = vals[0]
+                    right = left = vals[1]
+                elif len(vals) == 3:
+                    top, right, bottom = vals[0], vals[1], vals[2]
+                    left = right
+                else:
+                    top, right, bottom, left = vals[0], vals[1], vals[2], vals[3]
+        elif prop in ("border-inline", "border-block"):
+            val = _extract_border_shorthand_px(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                if prop == "border-inline":
+                    left = right = val
+                else:
+                    top = bottom = val
+        elif prop == "border-inline-width":
+            vals = _parse_width_tokens(raw_val)
+            if vals:
+                left = vals[0]
+                right = vals[0] if len(vals) == 1 else vals[1]
+        elif prop == "border-block-width":
+            vals = _parse_width_tokens(raw_val)
+            if vals:
+                top = vals[0]
+                bottom = vals[0] if len(vals) == 1 else vals[1]
+        elif prop in ("border-top", "border-block-start"):
+            val = _extract_border_shorthand_px(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                top = val
+        elif prop in ("border-right", "border-inline-end"):
+            val = _extract_border_shorthand_px(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                right = val
+        elif prop in ("border-bottom", "border-block-end"):
+            val = _extract_border_shorthand_px(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                bottom = val
+        elif prop in ("border-left", "border-inline-start"):
+            val = _extract_border_shorthand_px(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                left = val
+        elif prop in ("border-top-width", "border-block-start-width"):
+            val = _parse_border_width_token(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                top = max(0.0, val)
+        elif prop in ("border-right-width", "border-inline-end-width"):
+            val = _parse_border_width_token(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                right = max(0.0, val)
+        elif prop in ("border-bottom-width", "border-block-end-width"):
+            val = _parse_border_width_token(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                bottom = max(0.0, val)
+        elif prop in ("border-left-width", "border-inline-start-width"):
+            val = _parse_border_width_token(raw_val, rem_px=rem_px, em_px=em_px)
+            if val is not None:
+                left = max(0.0, val)
+    return top, right, bottom, left
 
 
 def parse_padding_px(

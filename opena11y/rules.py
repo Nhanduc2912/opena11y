@@ -22,6 +22,7 @@ from opena11y.contrast import (
     load_stylesheet_file,
     meets_wcag_aa,
     parse_background_color,
+    parse_border_width_px,
     parse_color,
     parse_css_length_px,
     parse_declarations,
@@ -2325,17 +2326,21 @@ def check_target_size(root: HtmlNode, file_path: str, lines: list[str]) -> list[
         if raw_w is None and raw_h is None:
             continue
         pad_t, pad_r, pad_b, pad_l = parse_padding_px(decls, rem_px=root_font_px, em_px=node_font_px)
+        brd_t, brd_r, brd_b, brd_l = parse_border_width_px(decls, rem_px=root_font_px, em_px=node_font_px)
         box_sizing = (decls.get("box-sizing") or "").lower().replace("!important", "").strip()
         is_border_box = box_sizing == "border-box"
 
-        eff_w = (raw_w if is_border_box else raw_w + pad_l + pad_r) if raw_w is not None else None
+        extra_w = pad_l + pad_r + brd_l + brd_r
+        extra_h = pad_t + pad_b + brd_t + brd_b
+
+        eff_w = (raw_w if is_border_box else raw_w + extra_w) if raw_w is not None else None
         if eff_w is not None and min_w is not None:
-            eff_min_w = min_w if is_border_box else min_w + pad_l + pad_r
+            eff_min_w = min_w if is_border_box else min_w + extra_w
             eff_w = max(eff_w, eff_min_w)
 
-        eff_h = (raw_h if is_border_box else raw_h + pad_t + pad_b) if raw_h is not None else None
+        eff_h = (raw_h if is_border_box else raw_h + extra_h) if raw_h is not None else None
         if eff_h is not None and min_h is not None:
-            eff_min_h = min_h if is_border_box else min_h + pad_t + pad_b
+            eff_min_h = min_h if is_border_box else min_h + extra_h
             eff_h = max(eff_h, eff_min_h)
 
         if _is_visually_hidden_style(node, decls, eff_w, eff_h):

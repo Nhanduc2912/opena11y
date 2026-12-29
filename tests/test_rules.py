@@ -1209,6 +1209,49 @@ class RuleEngineTests(unittest.TestCase):
         </html>"""
         self.assertEqual(self._rule_ids(good_html), [])
 
+    def test_target_size_with_borders_and_scope_container(self) -> None:
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Scoped CSS</title>
+          <style>
+            @container (min-width: 300px) {
+              .small-btn { width: 16px; height: 16px; border: 1px solid #000; }
+            }
+            @scope (.card) {
+              .muted { color: #bbbbbb; background-color: #ffffff; }
+            }
+          </style>
+        </head>
+        <body>
+          <main>
+            <div class="card">
+              <p class="muted">Low contrast inside @scope</p>
+              <button type="button" class="small-btn">+</button>
+            </div>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(bad_html), ["color-contrast", "target-size"])
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Border Target Size</title>
+          <style>
+            .bordered-ok { width: 20px; height: 20px; border: 2px solid #000000; }
+            .border-box-fail-avoided { width: 24px; height: 24px; border: 2px solid #000000; box-sizing: border-box; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <button type="button" class="bordered-ok">OK</button>
+            <button type="button" class="border-box-fail-avoided">OK</button>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
 
 if __name__ == "__main__":
     unittest.main()
