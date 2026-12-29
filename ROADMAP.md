@@ -85,3 +85,9 @@
 - [x] 6 new WCAG 2.1/2.2 & WAI-ARIA rules (80 total): `region-name`, `details-summary`, `track-srclang`, `aria-braille-equivalent`, `identical-links-same-purpose`, and `no-autofocus`
 - [x] Vue SFC `<style>` block preservation with exact line offsets, JSX logical sizing/padding style props, and safe `tabindex-positive` auto-fix (`tabindex="0"`)
 - [x] `opena11y scan --min-severity` triage filtering across scan and watch modes
+
+## Phase 15: CSS Cascade Fidelity, 92 WCAG/ARIA Rules, Safe Fixes & Config/Reporter Ergonomics (Complete)
+- [x] CSS `@container`/`@scope` rule parsing, quote-safe CSS declaration splitting, border-inclusive `target-size`, true cascade ordering across overrides, and `transparent`/`inherit` color resolution
+- [x] 12 new WCAG 2.1/2.2 & WAI-ARIA rules (92 total): `label-title-only`, `table-duplicate-name`, `presentation-table-semantics`, `aria-deprecated-role`, `aria-errormessage-invalid`, `focusable-disabled`, `native-aria-conflict`, `aria-allowed-attr`, `canvas-alt`, `select-option-empty`, `table-caption-empty`, and `bdo-dir`
+- [x] Safe auto-fixes for `aria-deprecated-role` and `focusable-disabled`, plus template `autofocus` boolean normalization, backtick JSX style literals, and non-CSS `<style>` block skipping in Svelte/Astro
+- [x] Strict `.opena11y.json` validation (`failOn`, `minScore`, `minSeverity`), `minSeverity` config support across scan/watch, SARIF `helpUri` & `fixable` metadata, and HTML report "Hide passing" toggle
