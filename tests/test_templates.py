@@ -445,6 +445,40 @@ class TemplateAdapterTests(unittest.TestCase):
         tsx_report = scan_file(tsx)
         self.assertEqual([(i.rule_id, i.line) for i in tsx_report.issues], [("target-size", 5)])
 
+    def test_template_autofocus_boolean_backtick_styles_and_non_css_styles(self) -> None:
+        tsx = self.root / "AutoFocusAndTemplateStyle.tsx"
+        tsx.write_text(
+            "export function FormPanel() {\n"
+            "  return (\n"
+            "    <div>\n"
+            "      <label htmlFor=\"name\">Name</label>\n"
+            "      <input id=\"name\" type=\"text\" autoFocus={false} />\n"
+            "      <input aria-label=\"Quick filter\" type=\"search\" autoFocus={true} />\n"
+            "      <p style={{ color: `#aaaaaa`, backgroundColor: `#ffffff` }}>Low contrast literal</p>\n"
+            "    </div>\n"
+            "  );\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tsx_report = scan_file(tsx)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in tsx_report.issues],
+            [("no-autofocus", 6), ("color-contrast", 7)],
+        )
+
+        svelte = self.root / "ScssComponent.svelte"
+        svelte.write_text(
+            "<style lang=\"scss\">\n"
+            "  $muted: #aaaaaa;\n"
+            "  .note { color: $muted; }\n"
+            "</style>\n"
+            "<button type=\"button\" autofocus={false}>Save</button>\n"
+            "<button type=\"button\" autofocus={true}>Confirm</button>\n",
+            encoding="utf-8",
+        )
+        svelte_report = scan_file(svelte)
+        self.assertEqual([(i.rule_id, i.line) for i in svelte_report.issues], [("no-autofocus", 6)])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -276,6 +276,28 @@ class ScannerAndFixerTests(unittest.TestCase):
         self.assertIn('tabindex="-1"', fixed)
         self.assertEqual(scan_path(doc).total_issues, 0)
 
+    def test_fixer_replaces_deprecated_role_and_strips_disabled_tabindex(self) -> None:
+        doc = self.root / "aria_disabled.html"
+        doc.write_text(
+            '<html lang="en"><head><title>ARIA and Disabled</title></head>'
+            '<body><main>'
+            '<div role="directory" data-role="directory"><div role="listitem">Docs</div></div>'
+            '<button type="button" disabled tabindex="2">Save</button>'
+            '<input type="text" aria-label="Readonly" disabled tabindex=0>'
+            '</main></body></html>',
+            encoding="utf-8",
+        )
+        changes = fix_path(doc, apply=True)
+        self.assertEqual(
+            [c.rule_id for c in changes],
+            ["focusable-disabled", "focusable-disabled", "aria-deprecated-role"],
+        )
+        fixed = doc.read_text(encoding="utf-8")
+        self.assertIn('<div role="list" data-role="directory">', fixed)
+        self.assertIn('<button type="button" disabled>Save</button>', fixed)
+        self.assertIn('<input type="text" aria-label="Readonly" disabled>', fixed)
+        self.assertEqual(scan_path(doc).total_issues, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

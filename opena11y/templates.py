@@ -34,6 +34,7 @@ _JSX_ATTR_MAP = {
     "colspan": "colspan",
     "rowspan": "rowspan",
     "autoplay": "autoplay",
+    "autofocus": "autofocus",
     "muted": "muted",
     "disabled": "disabled",
     "contenteditable": "contenteditable",
@@ -66,7 +67,7 @@ _ASTRO_SCRIPT_RE = re.compile(r"<script(?:\s[^>]*)?>.*?</script\s*>", re.IGNOREC
 _SVELTE_SHORTHAND_ATTRS = frozenset({
     "alt", "title", "id", "for", "href", "src", "role", "autocomplete", "type",
     "tabindex", "accesskey", "headers", "lang", "disabled", "hidden", "muted",
-    "autoplay", "readonly",
+    "autoplay", "autofocus", "readonly",
 })
 
 _HTML_TAG_NAMES = frozenset({
@@ -101,7 +102,7 @@ def _preserve_newlines(text: str) -> str:
 
 
 _VUE_STYLE_BLOCK_RE = re.compile(r"<style(?:\s[^>]*)?>.*?</style\s*>", re.IGNORECASE | re.DOTALL)
-_VUE_NON_CSS_STYLE_RE = re.compile(
+_NON_CSS_STYLE_RE = re.compile(
     r"^<style\b[^>]*?(?:(?<![a-zA-Z0-9_:-])src\s*=|(?<![a-zA-Z0-9_:-])lang\s*=\s*(['\"])\s*(?:scss|sass|less|stylus|postcss)\s*\1)",
     re.IGNORECASE,
 )
@@ -114,7 +115,7 @@ def _extract_vue_styles(segment: str) -> str:
     for match in _VUE_STYLE_BLOCK_RE.finditer(segment):
         out.append(_preserve_newlines(segment[cursor : match.start()]))
         block = match.group(0)
-        if _VUE_NON_CSS_STYLE_RE.match(block):
+        if _NON_CSS_STYLE_RE.match(block):
             out.append(_preserve_newlines(block))
         else:
             out.append(block)
@@ -157,7 +158,7 @@ def _extract_vue_template(source: str) -> str:
             if css_decl:
                 return f'style="{css_decl}"{newlines}'
             return newlines
-        if attr_name in {"muted", "autoplay", "hidden", "disabled", "readonly", "ismap"}:
+        if attr_name in {"muted", "autoplay", "autofocus", "hidden", "disabled", "readonly", "ismap"}:
             if val in ("true", "'true'", '"true"'):
                 return f"{attr_name}{_preserve_newlines(match.group(0))}"
             return _preserve_newlines(match.group(0))
@@ -230,13 +231,15 @@ _JSX_STYLE_PROP_MAP: dict[str, tuple[str, bool]] = {
 def _extract_jsx_style_css(expr_strip: str) -> str:
     """Convert literal properties in JSX style={{ ... }} into inline CSS declarations."""
     css_parts: list[str] = []
-    for var_m in re.finditer(r"['\"](--[a-zA-Z0-9_-]+)['\"]\s*:\s*['\"]([^'\"]+)['\"]", expr_strip):
+    for var_m in re.finditer(r"['\"`](--[a-zA-Z0-9_-]+)['\"`]\s*:\s*['\"`]([^'\"`${}]+)['\"`]", expr_strip):
         css_parts.append(f"{var_m.group(1)}: {var_m.group(2)}")
     for js_prop, (css_prop, numeric_px) in _JSX_STYLE_PROP_MAP.items():
-        str_m = re.search(rf"\b{js_prop}\s*:\s*['\"]([^'\"]+)['\"]", expr_strip)
+        str_m = re.search(rf"\b{js_prop}\s*:\s*(?:'([^']*)'|\"([^\"]*)\"|`([^`$]*)`)", expr_strip)
         if str_m:
-            css_parts.append(f"{css_prop}: {str_m.group(1)}")
-            continue
+            val = str_m.group(1) if str_m.group(1) is not None else (str_m.group(2) if str_m.group(2) is not None else str_m.group(3))
+            if val is not None and "${" not in val:
+                css_parts.append(f"{css_prop}: {val}")
+                continue
         num_m = re.search(rf"\b{js_prop}\s*:\s*([0-9]+(?:\.[0-9]+)?)\b", expr_strip)
         if num_m:
             suffix = "px" if numeric_px and float(num_m.group(1)) != 0.0 else ""
@@ -347,7 +350,7 @@ def _normalize_jsx_attrs(raw_attrs: str) -> str:
                     out.append(f'style="{css_decl}"{newlines}')
                 else:
                     out.append(newlines)
-            elif mapped_name.lower() in {"muted", "autoplay", "hidden", "disabled", "readonly"} and expr_strip in ("true", "false"):
+            elif mapped_name.lower() in {"muted", "autoplay", "autofocus", "hidden", "disabled", "readonly"} and expr_strip in ("true", "false"):
                 if expr_strip == "true":
                     out.append(f"{mapped_name.lower()}{newlines}")
                 else:
@@ -385,7 +388,7 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
             stripped = expr.strip()
             newlines = _preserve_newlines(expr)
             if stripped in _SVELTE_SHORTHAND_ATTRS:
-                if stripped in {"disabled", "hidden", "muted", "autoplay", "readonly"}:
+                if stripped in {"disabled", "hidden", "muted", "autoplay", "autofocus", "readonly"}:
                     out.append(f"{stripped}{newlines}")
                 else:
                     out.append(f'{stripped}="dynamic"{newlines}')
@@ -498,7 +501,7 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
                 out.append(f'{attr_name}="{literal}"{newlines}')
             elif lower_name == "tabindex" and expr_strip.lstrip("-").isdigit():
                 out.append(f'tabindex="{expr_strip}"{newlines}')
-            elif lower_name in {"muted", "autoplay", "hidden", "disabled", "readonly", "ismap"} and expr_strip in ("true", "false"):
+            elif lower_name in {"muted", "autoplay", "autofocus", "hidden", "disabled", "readonly", "ismap"} and expr_strip in ("true", "false"):
                 if expr_strip == "true":
                     out.append(f"{lower_name}{newlines}")
                 else:
@@ -545,8 +548,9 @@ def _extract_svelte_html(source: str) -> str:
             # Preserve <style>...</style> verbatim so CSS contrast/target rules stay intact
             style_m = re.match(r"<style(?:\s[^>]*)?>.*?</style\s*>", stripped_scripts[i:], re.IGNORECASE | re.DOTALL)
             if style_m:
-                out.append(style_m.group(0))
-                i += len(style_m.group(0))
+                block = style_m.group(0)
+                out.append(_preserve_newlines(block) if _NON_CSS_STYLE_RE.match(block) else block)
+                i += len(block)
                 continue
 
             close_m = re.match(r"</([a-zA-Z][a-zA-Z0-9-]*)\s*>", stripped_scripts[i:])
@@ -756,8 +760,9 @@ def _extract_astro_html(source: str) -> str:
         if ch == "<":
             style_m = re.match(r"<style(?:\s[^>]*)?>.*?</style\s*>", body[i:], re.IGNORECASE | re.DOTALL)
             if style_m:
-                out.append(style_m.group(0))
-                i += len(style_m.group(0))
+                block = style_m.group(0)
+                out.append(_preserve_newlines(block) if _NON_CSS_STYLE_RE.match(block) else block)
+                i += len(block)
                 continue
 
             close_m = re.match(r"</([a-zA-Z][a-zA-Z0-9-]*)\s*>", body[i:])

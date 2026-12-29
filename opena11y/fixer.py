@@ -22,6 +22,8 @@ AUTO_FIXABLE_RULES: frozenset[str] = frozenset({
     "aria-hidden-body",
     "avoid-inline-spacing",
     "tabindex-positive",
+    "aria-deprecated-role",
+    "focusable-disabled",
 })
 
 _BCP47_TAG_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$")
@@ -70,6 +72,18 @@ _START_TAG_WITH_POS_TABINDEX_RE = re.compile(
 )
 _POS_TABINDEX_ATTR_RE = re.compile(
     r"((?<![a-zA-Z0-9_:-])tabindex\s*=\s*)(?:(['\"])\s*([+]?0*[1-9]\d*)\s*\2|([+]?0*[1-9]\d*)(?=$|[\s/>]))",
+    re.IGNORECASE,
+)
+_DEPRECATED_ROLE_ATTR_RE = re.compile(
+    r"(<([a-zA-Z][a-zA-Z0-9:-]*)\b[^>]*?(?<![a-zA-Z0-9_:-])role\s*=\s*(['\"]))\s*directory\s*(\3[^>]*>)",
+    re.IGNORECASE | re.DOTALL,
+)
+_DISABLED_CONTROL_WITH_TABINDEX_RE = re.compile(
+    r"<(button|input|select|textarea|fieldset)\b([^>]*?(?<![a-zA-Z0-9_:-])disabled(?:\s*=\s*(?:(['\"]).*?\3|[^\s/>]+))?[^>]*)>",
+    re.IGNORECASE | re.DOTALL,
+)
+_NON_NEG_TABINDEX_REMOVE_RE = re.compile(
+    r"\s*(?<![a-zA-Z0-9_:-])tabindex\s*=\s*(?:(['\"])\s*[+]?\d+\s*\1|[+]?\d+(?=$|[\s/>]))",
     re.IGNORECASE,
 )
 def _is_bad_zoom_directive(part: str) -> bool:
@@ -309,8 +323,45 @@ def fix_html_text(
         )
         return f"<{tag_name}{new_attrs}>"
 
+    def _fix_focusable_disabled(match: re.Match[str]) -> str:
+        tag_name = match.group(1)
+        attrs = match.group(2)
+        tab_m = _NON_NEG_TABINDEX_REMOVE_RE.search(attrs)
+        if not tab_m:
+            return match.group(0)
+        line = updated[: match.start()].count("\n") + 1
+        changes.append(FixChange(
+            file_path=file_path,
+            rule_id="focusable-disabled",
+            line=line,
+            description=f"Removed tabindex from disabled <{tag_name.lower()}>.",
+        ))
+        new_attrs = attrs[: tab_m.start()] + attrs[tab_m.end() :]
+        if new_attrs and not new_attrs[0].isspace():
+            new_attrs = " " + new_attrs
+        return f"<{tag_name}{new_attrs}>"
+
+    if "focusable-disabled" not in disabled:
+        updated = _DISABLED_CONTROL_WITH_TABINDEX_RE.sub(_fix_focusable_disabled, updated)
+
     if "tabindex-positive" not in disabled:
         updated = _START_TAG_WITH_POS_TABINDEX_RE.sub(_fix_positive_tabindex, updated)
+
+    def _fix_deprecated_role(match: re.Match[str]) -> str:
+        tag_name = match.group(2)
+        if tag_name.lower() in {"script", "style"}:
+            return match.group(0)
+        line = updated[: match.start()].count("\n") + 1
+        changes.append(FixChange(
+            file_path=file_path,
+            rule_id="aria-deprecated-role",
+            line=line,
+            description='Replaced deprecated role="directory" with role="list".',
+        ))
+        return f"{match.group(1)}list{match.group(4)}"
+
+    if "aria-deprecated-role" not in disabled:
+        updated = _DEPRECATED_ROLE_ATTR_RE.sub(_fix_deprecated_role, updated)
     return updated, changes
 
 
