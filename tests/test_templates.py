@@ -479,6 +479,45 @@ class TemplateAdapterTests(unittest.TestCase):
         svelte_report = scan_file(svelte)
         self.assertEqual([(i.rule_id, i.line) for i in svelte_report.issues], [("no-autofocus", 6)])
 
+    def test_template_paste_handlers_and_jsx_font_shorthand(self) -> None:
+        tsx = self.root / "LoginForm.tsx"
+        tsx.write_text(
+            "export function LoginForm() {\n"
+            "  return (\n"
+            "    <form>\n"
+            "      <label htmlFor=\"pw\">Password</label>\n"
+            "      <input id=\"pw\" type=\"password\" onPaste={(e) => e.preventDefault()} />\n"
+            "      <p style={{ font: '700 18.67px sans-serif', color: '#767676', backgroundColor: '#ffffff' }}>Large bold gray text</p>\n"
+            "    </form>\n"
+            "  );\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tsx_report = scan_file(tsx)
+        self.assertEqual([(i.rule_id, i.line) for i in tsx_report.issues], [("accessible-auth-paste", 5)])
+
+        vue = self.root / "OtpInput.vue"
+        vue.write_text(
+            "<template>\n"
+            "  <div>\n"
+            "    <label for=\"otp\">Code</label>\n"
+            "    <input id=\"otp\" type=\"text\" @paste.prevent=\"blockPaste\" />\n"
+            "  </div>\n"
+            "</template>\n",
+            encoding="utf-8",
+        )
+        vue_report = scan_file(vue)
+        self.assertEqual([(i.rule_id, i.line) for i in vue_report.issues], [("accessible-auth-paste", 4)])
+
+        svelte = self.root / "PinInput.svelte"
+        svelte.write_text(
+            "<label for=\"pin\">PIN</label>\n"
+            "<input id=\"pin\" type=\"password\" on:paste|preventDefault={stopPaste} />\n",
+            encoding="utf-8",
+        )
+        svelte_report = scan_file(svelte)
+        self.assertEqual([(i.rule_id, i.line) for i in svelte_report.issues], [("accessible-auth-paste", 2)])
+
 
 if __name__ == "__main__":
     unittest.main()

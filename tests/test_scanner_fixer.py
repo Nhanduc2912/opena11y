@@ -298,6 +298,22 @@ class ScannerAndFixerTests(unittest.TestCase):
         self.assertIn('<input type="text" aria-label="Readonly" disabled>', fixed)
         self.assertEqual(scan_path(doc).total_issues, 0)
 
+    def test_fixer_removes_redundant_roles(self) -> None:
+        doc = self.root / "redundant_role.html"
+        doc.write_text(
+            '<html lang="en"><head><title>Redundant Roles</title></head>'
+            '<body><a href="#content">Skip</a>'
+            '<nav role="navigation" data-role="navigation"><a href="/home">Home</a></nav>'
+            '<main id="content" role="main"><button type="button" role="button">Save</button></main></body></html>',
+            encoding="utf-8",
+        )
+        changes = fix_path(doc, apply=True)
+        self.assertEqual([c.rule_id for c in changes], ["no-redundant-role", "no-redundant-role", "no-redundant-role"])
+        fixed = doc.read_text(encoding="utf-8")
+        self.assertIn('<nav data-role="navigation">', fixed)
+        self.assertIn('<main id="content"><button type="button">Save</button></main>', fixed)
+        self.assertEqual(scan_path(doc).total_issues, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

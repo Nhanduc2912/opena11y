@@ -24,6 +24,7 @@ AUTO_FIXABLE_RULES: frozenset[str] = frozenset({
     "tabindex-positive",
     "aria-deprecated-role",
     "focusable-disabled",
+    "no-redundant-role",
 })
 
 _BCP47_TAG_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$")
@@ -84,6 +85,38 @@ _DISABLED_CONTROL_WITH_TABINDEX_RE = re.compile(
 )
 _NON_NEG_TABINDEX_REMOVE_RE = re.compile(
     r"\s*(?<![a-zA-Z0-9_:-])tabindex\s*=\s*(?:(['\"])\s*[+]?\d+\s*\1|[+]?\d+(?=$|[\s/>]))",
+    re.IGNORECASE,
+)
+_REDUNDANT_ROLE_TAG_MAP: dict[str, str] = {
+    "button": "button",
+    "main": "main",
+    "nav": "navigation",
+    "aside": "complementary",
+    "search": "search",
+    "ul": "list",
+    "ol": "list",
+    "li": "listitem",
+    "hr": "separator",
+    "progress": "progressbar",
+    "meter": "meter",
+    "dialog": "dialog",
+    "textarea": "textbox",
+    "option": "option",
+    "table": "table",
+    "tr": "row",
+    "h1": "heading",
+    "h2": "heading",
+    "h3": "heading",
+    "h4": "heading",
+    "h5": "heading",
+    "h6": "heading",
+}
+_REDUNDANT_ROLE_TAG_RE = re.compile(
+    r"<(" + "|".join(_REDUNDANT_ROLE_TAG_MAP) + r")\b([^>]*?(?<![a-zA-Z0-9_:-])role\s*=\s*(['\"])[^'\"]*\3[^>]*)>",
+    re.IGNORECASE | re.DOTALL,
+)
+_ROLE_ATTR_REMOVE_RE = re.compile(
+    r"\s*(?<![a-zA-Z0-9_:-])role\s*=\s*(['\"])\s*([a-zA-Z]+)\s*\1",
     re.IGNORECASE,
 )
 def _is_bad_zoom_directive(part: str) -> bool:
@@ -362,6 +395,28 @@ def fix_html_text(
 
     if "aria-deprecated-role" not in disabled:
         updated = _DEPRECATED_ROLE_ATTR_RE.sub(_fix_deprecated_role, updated)
+
+    def _fix_redundant_role(match: re.Match[str]) -> str:
+        tag_name = match.group(1)
+        attrs = match.group(2)
+        expected_role = _REDUNDANT_ROLE_TAG_MAP[tag_name.lower()]
+        role_m = _ROLE_ATTR_REMOVE_RE.search(attrs)
+        if not role_m or role_m.group(2).lower() != expected_role:
+            return match.group(0)
+        line = updated[: match.start()].count("\n") + 1
+        changes.append(FixChange(
+            file_path=file_path,
+            rule_id="no-redundant-role",
+            line=line,
+            description=f'Removed redundant role="{role_m.group(2)}" from <{tag_name.lower()}>.',
+        ))
+        new_attrs = attrs[: role_m.start()] + attrs[role_m.end() :]
+        if new_attrs and not new_attrs[0].isspace():
+            new_attrs = " " + new_attrs
+        return f"<{tag_name}{new_attrs}>"
+
+    if "no-redundant-role" not in disabled:
+        updated = _REDUNDANT_ROLE_TAG_RE.sub(_fix_redundant_role, updated)
     return updated, changes
 
 

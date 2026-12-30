@@ -44,6 +44,7 @@ _JSX_ATTR_MAP = {
     "onkeydown": "onkeydown",
     "onkeyup": "onkeyup",
     "onkeypress": "onkeypress",
+    "onpaste": "onpaste",
 }
 
 _VUE_TEMPLATE_OPEN_RE = re.compile(r"<template(?:\s[^>]*)?>", re.IGNORECASE)
@@ -53,9 +54,10 @@ _VUE_BIND_ATTR_RE = re.compile(
     re.DOTALL,
 )
 _VUE_EVENT_ATTR_RE = re.compile(
-    r"(?<!\S)(?:v-on:|@)(click|keydown|keyup|keypress)(?:\.[a-zA-Z0-9_-]+)*\s*=\s*(['\"])(.*?)\2",
+    r"(?<!\S)(?:v-on:|@)(click|keydown|keyup|keypress|paste)((?:\.[a-zA-Z0-9_-]+)*)\s*=\s*(['\"])(.*?)\3",
     re.IGNORECASE | re.DOTALL,
 )
+_PASTE_BLOCK_EXPR_RE = re.compile(r"(?:preventdefault|return\s+false\b)", re.IGNORECASE)
 _VUE_TEXT_DIRECTIVE_TAG_RE = re.compile(
     r"<([a-zA-Z][a-zA-Z0-9-]*)(\s+[^>]*?(?<![a-zA-Z0-9_:-])(?:v-text|v-html)\s*=\s*(?:\"[^\"]*\"|'[^']*')[^>]*?)(?<!/)>",
     re.IGNORECASE | re.DOTALL,
@@ -168,7 +170,14 @@ def _extract_vue_template(source: str) -> str:
 
     def _replace_event(match: re.Match[str]) -> str:
         event_name = match.group(1).lower()
-        return f'on{event_name}="dynamic"{_preserve_newlines(match.group(0))}'
+        modifiers = match.group(2).lower()
+        expr = match.group(4)
+        val = (
+            "preventDefault"
+            if event_name == "paste" and ("prevent" in modifiers.split(".") or _PASTE_BLOCK_EXPR_RE.search(expr))
+            else "dynamic"
+        )
+        return f'on{event_name}="{val}"{_preserve_newlines(match.group(0))}'
 
     normalized = _VUE_BIND_ATTR_RE.sub(_replace_bind, inner)
     normalized = _VUE_EVENT_ATTR_RE.sub(_replace_event, normalized)
@@ -189,6 +198,7 @@ _JSX_STYLE_PROP_MAP: dict[str, tuple[str, bool]] = {
     "visibility": ("visibility", False),
     "fontSize": ("font-size", True),
     "fontWeight": ("font-weight", False),
+    "font": ("font", False),
     "width": ("width", True),
     "height": ("height", True),
     "minWidth": ("min-width", True),
@@ -357,6 +367,8 @@ def _normalize_jsx_attrs(raw_attrs: str) -> str:
                     out.append(newlines)
             elif mapped_name.lower().startswith("aria-") and expr_strip in ("true", "false"):
                 out.append(f'{mapped_name}="{expr_strip}"{newlines}')
+            elif mapped_name.lower() == "onpaste" and _PASTE_BLOCK_EXPR_RE.search(expr_strip):
+                out.append(f'onpaste="preventDefault"{newlines}')
             else:
                 out.append(f'{mapped_name}="dynamic"{newlines}')
             i = next_i
@@ -408,13 +420,16 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
 
         lower_name = attr_name.lower()
         directive_event = ""
+        directive_prevent = False
         style_prop = ""
         style_important = False
         is_skip_directive = False
         if lower_name.startswith("on:"):
-            event_part = lower_name[3:].split("|", 1)[0]
-            if event_part in {"click", "keydown", "keyup", "keypress"}:
+            event_parts = lower_name[3:].split("|")
+            event_part = event_parts[0]
+            if event_part in {"click", "keydown", "keyup", "keypress", "paste"}:
                 directive_event = f"on{event_part}"
+                directive_prevent = event_part == "paste" and "preventdefault" in event_parts[1:]
             else:
                 is_skip_directive = True
         elif lower_name.startswith("style:"):
@@ -429,7 +444,8 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
             i += 1
         if i >= n or raw_attrs[i] != "=":
             if directive_event:
-                out.append(f'{directive_event}="dynamic"')
+                ev_val = "preventDefault" if directive_prevent else "dynamic"
+                out.append(f'{directive_event}="{ev_val}"')
             elif style_prop:
                 pass
             elif not is_skip_directive:
@@ -458,7 +474,8 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
             if i < n:
                 i += 1
             if directive_event:
-                out.append(f'{directive_event}="dynamic"{_preserve_newlines(val)}')
+                ev_val = "preventDefault" if (directive_prevent or (directive_event == "onpaste" and _PASTE_BLOCK_EXPR_RE.search(val))) else "dynamic"
+                out.append(f'{directive_event}="{ev_val}"{_preserve_newlines(val)}')
             elif style_prop:
                 suffix = " !important" if style_important else ""
                 style_decls.append(f"{style_prop}: {val}{suffix}")
@@ -476,7 +493,8 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
             expr_strip = expr.strip()
             newlines = _preserve_newlines(expr)
             if directive_event:
-                out.append(f'{directive_event}="dynamic"{newlines}')
+                ev_val = "preventDefault" if (directive_prevent or (directive_event == "onpaste" and _PASTE_BLOCK_EXPR_RE.search(expr_strip))) else "dynamic"
+                out.append(f'{directive_event}="{ev_val}"{newlines}')
             elif style_prop:
                 if (expr_strip.startswith('"') and expr_strip.endswith('"')) or (
                     expr_strip.startswith("'") and expr_strip.endswith("'")
@@ -516,7 +534,8 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
             while i < n and not raw_attrs[i].isspace():
                 i += 1
             if directive_event:
-                out.append(f'{directive_event}="dynamic"')
+                ev_val = "preventDefault" if directive_prevent else "dynamic"
+                out.append(f'{directive_event}="{ev_val}"')
             elif style_prop:
                 suffix = " !important" if style_important else ""
                 style_decls.append(f"{style_prop}: {raw_attrs[val_start:i]}{suffix}")
