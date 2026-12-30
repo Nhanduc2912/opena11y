@@ -161,12 +161,11 @@ CSS_NAMED_COLORS: dict[str, tuple[int, int, int, float]] = {
 }
 
 _HEX_RE = re.compile(r"^#([0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
-_FUNC_RE = re.compile(r"^(rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*([^)]+)\s*\)$", re.IGNORECASE)
 _STYLE_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LENGTH_RE = re.compile(r"^([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))\s*(px|pt|pc|in|cm|mm|q|rem|em)?$", re.IGNORECASE)
 _IMPORTANT_RE = re.compile(r"\s*!important\s*$", re.IGNORECASE)
 _CSS_IMPORT_RE = re.compile(
-    r"@import\s+(?:url\(\s*)?(['\"])([^'\"]+)\1\s*\)?\s*[^;]*;",
+    r"@import\s+(?:url\(\s*(?:(['\"])([^'\"]+)\1|([^)\s'\"]+))\s*\)|(['\"])([^'\"]+)\4)\s*[^;]*;",
     re.IGNORECASE,
 )
 _REMOTE_URI_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//)", re.IGNORECASE)
@@ -200,10 +199,16 @@ def _clamp_alpha(val: float) -> float:
     return max(0.0, min(1.0, val))
 
 
+_MATH_FN_PREFIXES = ("calc(", "min(", "max(", "clamp(")
+
+
 def _parse_alpha(token: str) -> float | None:
     token = token.strip().lower()
     if token == "none":
         return 0.0
+    if token.startswith(_MATH_FN_PREFIXES):
+        val = _eval_relative_channel(token, {}, pct_scale=1.0)
+        return _clamp_alpha(val) if val is not None else None
     try:
         if token.endswith("%"):
             return _clamp_alpha(float(token[:-1]) / 100.0)
@@ -216,6 +221,9 @@ def _parse_rgb_channel(token: str) -> int | None:
     token = token.strip().lower()
     if token == "none":
         return 0
+    if token.startswith(_MATH_FN_PREFIXES):
+        val = _eval_relative_channel(token, {}, pct_scale=255.0)
+        return _clamp_byte(val) if val is not None else None
     try:
         if token.endswith("%"):
             return _clamp_byte(float(token[:-1]) * 255.0 / 100.0)
@@ -229,6 +237,8 @@ def _parse_angle_deg(token: str) -> float | None:
     t = token.strip().lower()
     if t == "none":
         return 0.0
+    if t.startswith(_MATH_FN_PREFIXES):
+        return _eval_relative_channel(t, {}, pct_scale=None)
     try:
         if t.endswith("turn"):
             return float(t[:-4]) * 360.0
@@ -248,6 +258,8 @@ def _parse_percent_or_number(token: str, pct_scale: float = 1.0) -> float | None
     t = token.strip().lower()
     if t == "none":
         return 0.0
+    if t.startswith(_MATH_FN_PREFIXES):
+        return _eval_relative_channel(t, {}, pct_scale=pct_scale)
     try:
         if t.endswith("%"):
             return float(t[:-1]) * (pct_scale / 100.0)
@@ -389,17 +401,14 @@ def _oklab_to_rgb(lightness: float, a_axis: float, b_axis: float) -> tuple[int, 
 
 def _split_func_args(raw: str) -> tuple[list[str], str | None]:
     """Split CSS function arguments supporting comma or CSS4 space/slash syntax."""
-    alpha_part: str | None = None
-    if "/" in raw:
-        left, right = raw.split("/", 1)
-        alpha_part = right.strip()
-        raw = left.strip()
-    if "," in raw:
-        parts = [p.strip() for p in raw.split(",") if p.strip()]
+    raw_left, alpha_part = _split_top_level_slash(raw)
+    commas = _split_top_level_commas(raw_left)
+    if len(commas) > 1:
+        parts = [p for p in commas if p]
         if alpha_part is None and len(parts) == 4:
             alpha_part = parts.pop()
         return parts, alpha_part
-    parts = [p.strip() for p in raw.split() if p.strip()]
+    parts = [p for p in split_css_tokens(raw_left) if p]
     if alpha_part is None and len(parts) == 4:
         alpha_part = parts.pop()
     return parts, alpha_part
@@ -882,14 +891,14 @@ def _parse_color_function(text: str, current_color: RGBA | None = None) -> RGBA 
     if re.match(r"^from\b", inner, re.IGNORECASE):
         return _parse_relative_color("color", inner, current_color=current_color)
     alpha = 1.0
-    if "/" in inner:
-        left, right = inner.rsplit("/", 1)
+    left, right = _split_top_level_slash(inner)
+    if right is not None:
         parsed_alpha = _parse_alpha(right)
         if parsed_alpha is None:
             return None
         alpha = parsed_alpha
-        inner = left.strip()
-    tokens = inner.split()
+        inner = left
+    tokens = split_css_tokens(inner)
     if len(tokens) != 4:
         return None
     space = tokens[0].lower()
@@ -1258,12 +1267,12 @@ def parse_color(value: str, current_color: RGBA | None = None) -> RGBA | None:
         a = int(digits[6:8], 16) / 255.0 if len(digits) == 8 else 1.0
         return RGBA(r, g, b, a)
 
-    func_match = _FUNC_RE.match(text)
-    if not func_match:
+    func_match = re.match(r"^(rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(", lower)
+    if not func_match or _find_matching_paren(text, func_match.end() - 1) != len(text) - 1:
         return None
 
-    fn = func_match.group(1).lower()
-    channels, alpha_tok = _split_func_args(func_match.group(2))
+    fn = func_match.group(1)
+    channels, alpha_tok = _split_func_args(text[func_match.end() : -1].strip())
     if len(channels) != 3:
         return None
 
@@ -1288,8 +1297,14 @@ def parse_color(value: str, current_color: RGBA | None = None) -> RGBA | None:
         l_val = _parse_percent_or_number(channels[2], pct_scale=100.0)
         if h is None or s is None or l_val is None:
             return None
-        if (not channels[1].endswith("%") and channels[1].lower() != "none") or (
-            not channels[2].endswith("%") and channels[2].lower() != "none"
+        if (
+            not channels[1].endswith("%")
+            and channels[1].lower() != "none"
+            and not (channels[1].lower().startswith(_MATH_FN_PREFIXES) and "%" in channels[1])
+        ) or (
+            not channels[2].endswith("%")
+            and channels[2].lower() != "none"
+            and not (channels[2].lower().startswith(_MATH_FN_PREFIXES) and "%" in channels[2])
         ):
             return None
         r, g, b = _hsl_to_rgb(h, s, l_val)
@@ -1980,7 +1995,12 @@ def _unit_length_to_px(val: float, unit: str, rem_px: float, em_px: float) -> fl
     return None
 
 
-def _eval_css_math_length(expr: str, rem_px: float, em_px: float) -> tuple[float, bool] | None:
+def _eval_css_math_length(
+    expr: str,
+    rem_px: float,
+    em_px: float,
+    pct_px: float | None = None,
+) -> tuple[float, bool] | None:
     """Evaluate CSS math expression returning (value, is_length) or None."""
     n = len(expr)
     pos = 0
@@ -2102,19 +2122,23 @@ def _eval_css_math_length(expr: str, rem_px: float, em_px: float) -> tuple[float
                 chosen = max(vals[0], min(vals[1], vals[2]))
             return (sign * chosen, has_len)
 
-        tok_m = re.match(r"^([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(px|pt|pc|in|cm|mm|q|rem|em)?(?![a-zA-Z0-9_%])", expr[pos:], re.IGNORECASE)
+        tok_m = re.match(r"^([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(px|pt|pc|in|cm|mm|q|rem|em|%)?(?![a-zA-Z0-9_%])", expr[pos:], re.IGNORECASE)
         if not tok_m:
             return None
         pos += tok_m.end()
         num = sign * float(tok_m.group(1))
         unit = tok_m.group(2)
         if unit:
+            if unit == "%":
+                if pct_px is None:
+                    return None
+                return (num / 100.0 * pct_px, True)
             px = _unit_length_to_px(num, unit, rem_px, em_px)
             return (px, True) if px is not None else None
         return (num, False)
 
     def _parse_math_sub(sub: str) -> tuple[float, bool] | None:
-        return _eval_css_math_length(sub, rem_px, em_px)
+        return _eval_css_math_length(sub, rem_px, em_px, pct_px=pct_px)
 
     result = _parse_expr()
     _skip_ws()
@@ -2183,6 +2207,14 @@ def parse_font_size_px(
         except ValueError:
             return None
         return em_px * (pct / 100.0) if pct >= 0.0 else None
+    if cleaned.startswith(_MATH_FN_PREFIXES):
+        evaluated = _eval_css_math_length(cleaned, rem_px, em_px, pct_px=em_px)
+        if evaluated is None:
+            return None
+        val, is_len = evaluated
+        if (is_len or val == 0.0) and val >= 0.0:
+            return val
+        return None
     return parse_css_length_px(font_size, rem_px=rem_px, em_px=em_px)
 
 
@@ -2474,7 +2506,7 @@ def expand_css_imports(
     seen = visited if visited is not None else set()
 
     def _expand_import(match: re.Match[str]) -> str:
-        imported_href = match.group(2)
+        imported_href = match.group(2) or match.group(3) or match.group(5)
         return load_stylesheet_file(imported_href, base_dir, seen)
 
     return _CSS_IMPORT_RE.sub(_expand_import, css_text)

@@ -450,6 +450,39 @@ class ContrastTests(unittest.TestCase):
         reordered = parse_declarations("padding: 12px; padding-top: 2px; padding: 8px;")
         self.assertEqual(parse_padding_px(reordered), (8.0, 8.0, 8.0, 8.0))
 
+    def test_color_math_percentage_font_math_and_unquoted_import(self) -> None:
+        # CSS math inside color functions
+        self.assertEqual(
+            parse_color("rgb(calc(200 + 55), min(10, 20), max(0, 128) / calc(100% - 50%))"),
+            RGBA(255, 10, 128, 0.5),
+        )
+        self.assertEqual(
+            parse_color("hsl(calc(180deg + 0.5turn) calc(50% + 50%) clamp(20%, 50%, 60%))"),
+            RGBA(255, 0, 0, 1.0),
+        )
+        c_oklch = parse_color("oklch(calc(0.4 + 0.2) 0.15 calc(360deg / 2) / 0.8)")
+        self.assertIsNotNone(c_oklch)
+        assert c_oklch is not None
+        self.assertAlmostEqual(c_oklch.a, 0.8, places=2)
+
+        c_space = parse_color("color(srgb calc(1 / 2) 0 1 / calc(0.25 * 2))")
+        self.assertEqual(c_space, RGBA(128, 0, 255, 0.5))
+
+        # Percentage inside font-size math expressions
+        self.assertAlmostEqual(parse_font_size_px("calc(100% + 4px)", em_px=16.0) or 0.0, 20.0, places=2)
+        self.assertAlmostEqual(parse_font_size_px("clamp(1rem, 150%, 22px)", rem_px=16.0, em_px=16.0) or 0.0, 22.0, places=2)
+        self.assertAlmostEqual(parse_font_size_px("clamp(1rem, 125%, 24px)", rem_px=16.0, em_px=16.0) or 0.0, 20.0, places=2)
+
+        # Unquoted @import url(...) expansion
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tokens.css").write_text(":root { --accent: #1d4ed8; }", encoding="utf-8")
+            (root / "app.css").write_text("@import url(tokens.css);\n.btn { color: var(--accent); }", encoding="utf-8")
+            loaded = load_stylesheet_file("app.css", root)
+            rules = parse_stylesheet_rules(loaded)
+            self.assertEqual(rules[":root"]["--accent"], "#1d4ed8")
+            self.assertEqual(rules[".btn"]["color"], "var(--accent)")
+
 
 if __name__ == "__main__":
     unittest.main()
