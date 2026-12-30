@@ -1416,7 +1416,7 @@ class RuleEngineTests(unittest.TestCase):
         from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
 
         self.assertEqual(set(ALL_RULE_CHECKS), set(RULES_REGISTRY))
-        self.assertEqual(len(RULES_REGISTRY), 96)
+        self.assertGreaterEqual(len(RULES_REGISTRY), 96)
 
         bad_html = """<!DOCTYPE html>
         <html lang="en">
@@ -1461,6 +1461,51 @@ class RuleEngineTests(unittest.TestCase):
             <button type="button" aria-expanded="false">Menu</button>
             <div role="list"><div role="listitem" aria-posinset="1" aria-setsize="2">Item</div></div>
             <section id="details"><p>Details</p></section>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
+    def test_phase16_part2_wcag_and_aria_rules(self) -> None:
+        from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
+
+        self.assertEqual(set(ALL_RULE_CHECKS), set(RULES_REGISTRY))
+        self.assertEqual(len(RULES_REGISTRY), 100)
+
+        bad_html = """<!DOCTYPE html>
+        <html lang="en" dir="left">
+        <head><title>Phase 16 Part 2</title></head>
+        <body>
+          <main>
+            <p dir="">Empty dir</p>
+            <button type="button" tabindex="abc">Bad tabindex</button>
+            <div tabindex="">Empty tabindex</div>
+            <label for="missing-id">Missing target</label>
+            <label for="not-input">Non-labelable target</label>
+            <div id="not-input">Panel</div>
+            <div id="tree-wrap" role="tree" aria-label="Files">
+              <div id="self-node" role="treeitem" aria-owns="tree-wrap self-node">Root</div>
+            </div>
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("html-dir-valid"), 2)
+        self.assertEqual(found.count("tabindex-valid"), 2)
+        self.assertEqual(found.count("label-for-exists"), 2)
+        self.assertEqual(found.count("aria-owns-cycle"), 1)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en" dir="ltr">
+        <head><title>Phase 16 Part 2 Pass</title></head>
+        <body>
+          <main>
+            <p dir="auto">Mixed direction text</p>
+            <button type="button" tabindex="0">Valid tabindex</button>
+            <label for="user-name">Username</label>
+            <input id="user-name" type="text">
+            <div role="menu" aria-owns="menu-child-1"></div>
+            <div id="menu-child-1" role="menuitem">Settings</div>
           </main>
         </body>
         </html>"""

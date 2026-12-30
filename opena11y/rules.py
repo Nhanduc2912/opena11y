@@ -923,6 +923,38 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="Elements like <meta>, <link>, <script>, <style>, <title>, <head>, and <template> are not exposed in the accessibility tree.",
         suggestion="Remove role and aria-* attributes from non-rendered metadata elements.",
     ),
+    "html-dir-valid": RuleInfo(
+        rule_id="html-dir-valid",
+        title="HTML dir attributes must use valid direction keywords",
+        wcag="1.3.2 (Level A)",
+        severity=Severity.MODERATE,
+        description="Invalid dir values (anything other than 'ltr', 'rtl', or 'auto') fail to communicate reading direction.",
+        suggestion="Set dir to 'ltr', 'rtl', or 'auto' (or remove the invalid dir attribute).",
+    ),
+    "tabindex-valid": RuleInfo(
+        rule_id="tabindex-valid",
+        title="tabindex attributes must contain a valid integer",
+        wcag="2.4.3 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Empty or non-numeric tabindex values are ignored or behave inconsistently across browsers.",
+        suggestion="Use an integer tabindex (typically '0' or '-1') or remove the invalid tabindex attribute.",
+    ),
+    "label-for-exists": RuleInfo(
+        rule_id="label-for-exists",
+        title="<label for> must reference an existing labelable form control",
+        wcag="1.3.1 / 4.1.2 (Level A)",
+        severity=Severity.MODERATE,
+        description="Dangling or mis-targeted <label for='...'> attributes break programmatic label association and click-to-focus.",
+        suggestion="Ensure the for attribute matches the id of a labelable control (<input>, <select>, <textarea>, <meter>, <progress>, <output>, or <button>).",
+    ),
+    "aria-owns-cycle": RuleInfo(
+        rule_id="aria-owns-cycle",
+        title="aria-owns must not reference itself or an ancestor element",
+        wcag="1.3.1 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Circular aria-owns relationships corrupt the accessibility tree and can crash or stall screen readers.",
+        suggestion="Ensure aria-owns only references descendant or sibling element IDs outside the element's ancestor chain.",
+    ),
 }
 
 
@@ -5186,6 +5218,130 @@ def check_no_redundant_role(root: HtmlNode, file_path: str, lines: list[str]) ->
     return issues
 
 
+_LABELABLE_TAGS: frozenset[str] = frozenset({
+    "button", "input", "meter", "output", "progress", "select", "textarea",
+})
+_TABINDEX_INT_RE = re.compile(r"^[+-]?\d+$")
+
+
+def check_html_dir_valid(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or node.tag == "bdo" or _is_hidden_subtree(node):
+            continue
+        if not node.has_attr("dir"):
+            continue
+        raw_dir = (node.attr("dir") or "").strip().lower()
+        if raw_dir == "dynamic":
+            continue
+        if raw_dir not in {"ltr", "rtl", "auto"}:
+            issues.append(_make_issue(
+                "html-dir-valid",
+                f'<{node.tag}> has invalid dir="{node.attr("dir") or ""}"; expected "ltr", "rtl", or "auto".',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_tabindex_valid(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        if not node.has_attr("tabindex"):
+            continue
+        raw_tab = (node.attr("tabindex") or "").strip()
+        if raw_tab.lower() == "dynamic":
+            continue
+        if not _TABINDEX_INT_RE.match(raw_tab):
+            issues.append(_make_issue(
+                "tabindex-valid",
+                f'<{node.tag}> has invalid tabindex="{node.attr("tabindex") or ""}"; expected an integer.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_label_for_exists(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    id_map = _build_id_map(root)
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "label" or _is_hidden_subtree(node):
+            continue
+        if not node.has_attr("for"):
+            continue
+        target_id = (node.attr("for") or "").strip()
+        if target_id.lower() == "dynamic":
+            continue
+        if not target_id:
+            issues.append(_make_issue(
+                "label-for-exists",
+                '<label> has an empty for attribute.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+            continue
+        target = id_map.get(target_id)
+        if target is None:
+            issues.append(_make_issue(
+                "label-for-exists",
+                f'<label for="{target_id}"> references missing element id "{target_id}".',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+            continue
+        is_hidden_input = target.tag == "input" and (target.attr("type") or "").strip().lower() == "hidden"
+        is_custom = "-" in target.tag
+        if (target.tag not in _LABELABLE_TAGS and not is_custom) or is_hidden_input:
+            issues.append(_make_issue(
+                "label-for-exists",
+                f'<label for="{target_id}"> points to non-labelable <{target.tag}>.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_aria_owns_cycle(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        raw_owns = (node.attr("aria-owns") or "").strip()
+        if not raw_owns or raw_owns.lower() == "dynamic":
+            continue
+        ancestor_ids: set[str] = set()
+        curr: HtmlNode | None = node
+        while curr is not None and not curr.tag.startswith("#"):
+            cid = (curr.attr("id") or "").strip()
+            if cid:
+                ancestor_ids.add(cid)
+            curr = curr.parent
+        circular = [tok for tok in raw_owns.split() if tok != "dynamic" and tok in ancestor_ids]
+        if circular:
+            issues.append(_make_issue(
+                "aria-owns-cycle",
+                f"<{node.tag}> aria-owns creates a circular reference to self/ancestor id(s): {', '.join(circular)}.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
 def check_aria_unsupported_elements(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     issues: list[Issue] = []
     for node in root.walk():
@@ -5299,6 +5455,10 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "anchor-is-valid": check_anchor_is_valid,
     "no-redundant-role": check_no_redundant_role,
     "aria-unsupported-elements": check_aria_unsupported_elements,
+    "html-dir-valid": check_html_dir_valid,
+    "tabindex-valid": check_tabindex_valid,
+    "label-for-exists": check_label_for_exists,
+    "aria-owns-cycle": check_aria_owns_cycle,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,
