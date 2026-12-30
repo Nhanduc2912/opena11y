@@ -1256,7 +1256,7 @@ class RuleEngineTests(unittest.TestCase):
         from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
 
         self.assertEqual(set(ALL_RULE_CHECKS), set(RULES_REGISTRY))
-        self.assertEqual(len(RULES_REGISTRY), 92)
+        self.assertGreaterEqual(len(RULES_REGISTRY), 92)
 
         bad_html = """<!DOCTYPE html>
         <html lang="en">
@@ -1407,6 +1407,60 @@ class RuleEngineTests(unittest.TestCase):
               <tr><td>Jan</td></tr>
             </table>
             <bdo dir="rtl">12345</bdo>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
+    def test_phase16_part1_wcag_and_aria_rules(self) -> None:
+        from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
+
+        self.assertEqual(set(ALL_RULE_CHECKS), set(RULES_REGISTRY))
+        self.assertEqual(len(RULES_REGISTRY), 96)
+
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Phase 16 Part 1</title>
+          <meta name="description" content="Docs" aria-label="Ignored">
+          <script role="application"></script>
+        </head>
+        <body>
+          <main role="main">
+            <label for="pw">Password</label>
+            <input id="pw" type="password" onpaste="return false">
+            <a href="#">Read more</a>
+            <a href="javascript:void(0)">Trigger</a>
+            <a onclick="openModal()">No href</a>
+            <nav role="navigation"><a href="/home">Home</a></nav>
+            <button type="button" aria-posinset="1">Save</button>
+            <span aria-expanded="true">Not expandable</span>
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("accessible-auth-paste"), 1)
+        self.assertEqual(found.count("anchor-is-valid"), 3)
+        self.assertEqual(found.count("no-redundant-role"), 2)
+        self.assertEqual(found.count("aria-unsupported-elements"), 2)
+        self.assertEqual(found.count("aria-allowed-attr"), 2)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Phase 16 Part 1 Pass</title>
+          <meta name="description" content="Docs">
+        </head>
+        <body>
+          <main>
+            <label for="pw-ok">Password</label>
+            <input id="pw-ok" type="password" autocomplete="current-password">
+            <a href="#details">Jump to details</a>
+            <a href="#" role="button">Custom trigger</a>
+            <nav aria-label="Primary"><a href="/home">Home</a></nav>
+            <button type="button" aria-expanded="false">Menu</button>
+            <div role="list"><div role="listitem" aria-posinset="1" aria-setsize="2">Item</div></div>
+            <section id="details"><p>Details</p></section>
           </main>
         </body>
         </html>"""

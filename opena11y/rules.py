@@ -891,6 +891,38 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="The bidirectional override element <bdo> requires dir='ltr' or dir='rtl' to establish explicit reading order.",
         suggestion="Add dir=\"ltr\" or dir=\"rtl\" to the <bdo> element.",
     ),
+    "accessible-auth-paste": RuleInfo(
+        rule_id="accessible-auth-paste",
+        title="Form and password inputs must not block pasting",
+        wcag="3.3.8 (Level AA)",
+        severity=Severity.SERIOUS,
+        description="Blocking onpaste prevents password managers and assistive tools from entering credentials or verification codes.",
+        suggestion="Remove paste-blocking onpaste handlers (return false / preventDefault) so users can paste passwords and OTPs.",
+    ),
+    "anchor-is-valid": RuleInfo(
+        rule_id="anchor-is-valid",
+        title="Links must use valid navigation targets instead of placeholder hrefs",
+        wcag="2.1.1 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Links with empty href, href='#', or javascript: URLs behave like buttons without proper button semantics or Space-key activation.",
+        suggestion="Provide a real URL or fragment ID (e.g. '#main'), or use a native <button type=\"button\"> for actions.",
+    ),
+    "no-redundant-role": RuleInfo(
+        rule_id="no-redundant-role",
+        title="Avoid redundant explicit ARIA roles on native HTML elements",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.MINOR,
+        description="Explicitly repeating an element's implicit role (such as <nav role=\"navigation\">) adds noise without improving accessibility.",
+        suggestion="Remove the redundant role attribute and rely on the native HTML element semantics.",
+    ),
+    "aria-unsupported-elements": RuleInfo(
+        rule_id="aria-unsupported-elements",
+        title="Non-rendered metadata elements must not use ARIA roles or attributes",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Elements like <meta>, <link>, <script>, <style>, <title>, <head>, and <template> are not exposed in the accessibility tree.",
+        suggestion="Remove role and aria-* attributes from non-rendered metadata elements.",
+    ),
 }
 
 
@@ -4845,13 +4877,31 @@ _ARIA_ATTR_ALLOWED_ROLES: dict[str, frozenset[str]] = {
     }),
     "aria-autocomplete": frozenset({"combobox", "searchbox", "textbox"}),
     "aria-placeholder": frozenset({"combobox", "searchbox", "spinbutton", "textbox"}),
+    "aria-expanded": frozenset({
+        "application", "button", "checkbox", "combobox", "columnheader", "gridcell",
+        "link", "listbox", "menuitem", "menuitemcheckbox", "menuitemradio", "row",
+        "rowheader", "switch", "tab", "treeitem",
+    }),
+    "aria-level": frozenset({"comment", "heading", "listitem", "row", "treeitem"}),
+    "aria-posinset": frozenset({
+        "article", "associationlistitemkey", "comment", "listitem", "menuitem",
+        "menuitemcheckbox", "menuitemradio", "option", "radio", "row", "tab", "treeitem",
+    }),
+    "aria-setsize": frozenset({
+        "article", "associationlistitemkey", "comment", "listitem", "menuitem",
+        "menuitemcheckbox", "menuitemradio", "option", "radio", "row", "tab", "treeitem",
+    }),
+    "aria-colcount": frozenset({"grid", "table", "treegrid"}),
+    "aria-rowcount": frozenset({"grid", "table", "treegrid"}),
+    "aria-colindex": frozenset({"cell", "columnheader", "gridcell", "rowheader"}),
+    "aria-rowindex": frozenset({"cell", "columnheader", "gridcell", "row", "rowheader"}),
+    "aria-colspan": frozenset({"cell", "columnheader", "gridcell", "rowheader"}),
+    "aria-rowspan": frozenset({"cell", "columnheader", "gridcell", "rowheader"}),
 }
 
 
-def _effective_aria_role(node: HtmlNode) -> str | None:
-    explicit = _primary_role(node)
-    if explicit:
-        return None if explicit == "dynamic" else explicit
+def _implicit_aria_role(node: HtmlNode) -> str:
+    """Return the implicit WAI-ARIA role for a native HTML element, or '' if none."""
     tag = node.tag
     if tag in {"button", "summary"}:
         return "button"
@@ -4912,16 +4962,34 @@ def _effective_aria_role(node: HtmlNode) -> str | None:
     if tag in {"a", "area"} and node.has_attr("href"):
         return "link"
     if tag == "img":
-        return "img"
+        return "" if (node.has_attr("alt") and (node.attr("alt") or "") == "") else "img"
     if tag == "nav":
         return "navigation"
     if tag == "main":
         return "main"
     if tag == "aside":
         return "complementary"
+    if tag == "search":
+        return "search"
+    if tag in {"header", "footer"}:
+        anc = node.parent
+        while anc is not None:
+            if anc.tag in _SECTIONING_TAGS:
+                return ""
+            anc = anc.parent
+        return "banner" if tag == "header" else "contentinfo"
     if tag == "dialog":
         return "dialog"
+    if tag == "table":
+        return "table"
     return ""
+
+
+def _effective_aria_role(node: HtmlNode) -> str | None:
+    explicit = _primary_role(node)
+    if explicit:
+        return None if explicit == "dynamic" else explicit
+    return _implicit_aria_role(node)
 
 
 def check_aria_allowed_attr(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
@@ -5035,6 +5103,110 @@ def check_bdo_dir(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issu
     return issues
 
 
+_PASTE_BLOCK_RE = re.compile(r"(?:return\s+false\b|preventdefault\b)", re.IGNORECASE)
+_ARIA_UNSUPPORTED_TAGS: frozenset[str] = frozenset({
+    "head", "meta", "link", "script", "style", "title", "base", "template", "noscript",
+})
+
+
+def check_accessible_auth_paste(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag not in {"input", "textarea", "form"} or _is_hidden_subtree(node):
+            continue
+        if not node.has_attr("onpaste"):
+            continue
+        raw_paste = (node.attr("onpaste") or "").strip()
+        if not raw_paste or raw_paste.lower() == "dynamic":
+            continue
+        if _PASTE_BLOCK_RE.search(raw_paste) or raw_paste.lower() == "false":
+            issues.append(_make_issue(
+                "accessible-auth-paste",
+                f"<{node.tag}> blocks pasting via onpaste, preventing password managers and users from pasting credentials.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_anchor_is_valid(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "a" or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) in {"button", "presentation", "none"}:
+            continue
+        if not node.has_attr("href"):
+            if node.has_attr("onclick"):
+                issues.append(_make_issue(
+                    "anchor-is-valid",
+                    "<a> with onclick handler is missing an href attribute; use <button type=\"button\"> instead.",
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+            continue
+        href = (node.attr("href") or "").strip()
+        href_low = href.lower()
+        if href_low == "dynamic":
+            continue
+        if href == "" or href == "#" or href_low.startswith("javascript:"):
+            issues.append(_make_issue(
+                "anchor-is-valid",
+                f'<a> uses invalid placeholder href="{href}"; provide a valid destination URL or use <button>.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_no_redundant_role(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        explicit = _primary_role(node)
+        if not explicit or explicit == "dynamic":
+            continue
+        implicit = _implicit_aria_role(node)
+        if implicit and explicit == implicit:
+            issues.append(_make_issue(
+                "no-redundant-role",
+                f'<{node.tag}> has redundant role="{explicit}" that matches its implicit native semantics.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_aria_unsupported_elements(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag not in _ARIA_UNSUPPORTED_TAGS:
+            continue
+        bad_attrs = [
+            attr for attr in sorted(node.attrs)
+            if attr == "role" or attr.startswith("aria-")
+        ]
+        if bad_attrs:
+            issues.append(_make_issue(
+                "aria-unsupported-elements",
+                f"Non-rendered <{node.tag}> element must not carry ARIA attributes ({', '.join(bad_attrs)}).",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
     "html-lang-valid": check_html_lang_valid,
@@ -5123,6 +5295,10 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "select-option-empty": check_select_option_empty,
     "table-caption-empty": check_table_caption_empty,
     "bdo-dir": check_bdo_dir,
+    "accessible-auth-paste": check_accessible_auth_paste,
+    "anchor-is-valid": check_anchor_is_valid,
+    "no-redundant-role": check_no_redundant_role,
+    "aria-unsupported-elements": check_aria_unsupported_elements,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,
