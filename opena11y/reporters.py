@@ -21,6 +21,45 @@ _SARIF_SCHEMA = (
     "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/"
     "sarif-2.1/schema/sarif-schema-2.1.0.json"
 )
+_WCAG_ANCHOR_MAP: dict[str, str] = {
+    "1.1.1": "non-text-content",
+    "1.2.2": "captions-prerecorded",
+    "1.3.1": "info-and-relationships",
+    "1.3.2": "meaningful-sequence",
+    "1.3.5": "identify-input-purpose",
+    "1.4.1": "use-of-color",
+    "1.4.2": "audio-control",
+    "1.4.3": "contrast-minimum",
+    "1.4.4": "resize-text",
+    "1.4.12": "text-spacing",
+    "2.1.1": "keyboard",
+    "2.2.1": "timing-adjustable",
+    "2.2.2": "pause-stop-hide",
+    "2.4.1": "bypass-blocks",
+    "2.4.2": "page-titled",
+    "2.4.3": "focus-order",
+    "2.4.4": "link-purpose-in-context",
+    "2.4.6": "headings-and-labels",
+    "2.4.7": "focus-visible",
+    "2.4.13": "focus-appearance",
+    "2.5.3": "label-in-name",
+    "2.5.8": "target-size-minimum",
+    "3.1.1": "language-of-page",
+    "3.2.1": "on-focus",
+    "3.3.1": "error-identification",
+    "3.3.2": "labels-or-instructions",
+    "3.3.8": "accessible-authentication-minimum",
+    "4.1.1": "parsing",
+    "4.1.2": "name-role-value",
+}
+
+
+def _wcag_help_uri(wcag: str) -> str:
+    criterion = wcag.split()[0] if wcag else ""
+    anchor = _WCAG_ANCHOR_MAP.get(criterion)
+    if anchor:
+        return f"https://www.w3.org/WAI/WCAG22/quickref/#{anchor}"
+    return "https://www.w3.org/WAI/WCAG22/quickref/"
 
 
 def _sarif_level(severity: Severity) -> str:
@@ -274,7 +313,7 @@ def format_sarif(summary: AuditSummary) -> str:
             "name": rule.rule_id,
             "shortDescription": {"text": rule.title},
             "fullDescription": {"text": rule.description},
-            "helpUri": "https://www.w3.org/WAI/WCAG22/quickref/",
+            "helpUri": _wcag_help_uri(rule.wcag),
             "help": {"text": f"WCAG {rule.wcag}: {rule.suggestion}"},
             "defaultConfiguration": {"level": _sarif_level(rule.severity)},
             "properties": {
@@ -357,16 +396,18 @@ def format_html(summary: AuditSummary) -> str:
             for issue in report.issues:
                 rule_counts[issue.rule_id] = rule_counts.get(issue.rule_id, 0) + 1
                 sev = html.escape(issue.severity.value)
+                is_fixable = issue.rule_id in AUTO_FIXABLE_RULES
+                fix_badge_html = ' <span class="fix-badge">AUTO-FIX</span>' if is_fixable else ""
                 snippet_html = (
                     f'<pre tabindex="0"><code>{html.escape(issue.snippet)}</code></pre>'
                     if issue.snippet
                     else ""
                 )
                 rows.append(
-                    f'<tr data-severity="{sev}" data-rule="{html.escape(issue.rule_id)}">'
+                    f'<tr data-severity="{sev}" data-rule="{html.escape(issue.rule_id)}" data-fixable="{"true" if is_fixable else "false"}">'
                     f"<td>{issue.line}:{issue.column}</td>"
                     f'<td><span class="sev sev-{sev}">{sev.upper()}</span></td>'
-                    f"<td><code>{html.escape(issue.rule_id)}</code></td>"
+                    f"<td><code>{html.escape(issue.rule_id)}</code>{fix_badge_html}</td>"
                     f"<td>{html.escape(issue.wcag)}</td>"
                     f"<td>{html.escape(issue.message)}{snippet_html}"
                     f'<div class="fix"><strong>Fix:</strong> {html.escape(issue.suggestion)}</div></td>'
@@ -465,6 +506,7 @@ def format_html(summary: AuditSummary) -> str:
     .sev-serious {{ background: #ffedd5; color: #7c2d12; }}
     .sev-moderate {{ background: #fef3c7; color: #78350f; }}
     .sev-minor {{ background: #e0f2fe; color: #0c4a6e; }}
+    .fix-badge {{ display: inline-block; margin-left: 0.35rem; padding: 0.1rem 0.38rem; border-radius: 4px; font-size: 0.7rem; font-weight: 700; background: #dcfce7; color: #14532d; vertical-align: middle; }}
     pre {{ background: #f1f5f9; color: #0f172a; padding: 0.45rem 0.6rem; border-radius: 4px; overflow-x: auto; margin: 0.45rem 0; font-size: 0.82rem; }}
     pre:focus-visible {{ outline: 2px solid #1d4ed8; outline-offset: 2px; }}
     .fix {{ color: #1e293b; margin-top: 0.3rem; font-size: 0.88rem; }}
@@ -488,6 +530,7 @@ def format_html(summary: AuditSummary) -> str:
       <div class="filters" role="group" aria-label="Filter issues by severity">
         <button type="button" class="filter-btn sev-btn" aria-pressed="true" data-filter="all">All ({summary.total_issues})</button>
         {filter_buttons}
+        <button type="button" class="filter-btn" id="toggle-fixable" aria-pressed="false">Fixable only</button>
         <button type="button" class="filter-btn" id="toggle-passing" aria-pressed="false">Hide passing</button>
         <button type="button" class="filter-btn" id="reset-filters">Reset</button>
         <div class="search-box">
@@ -505,6 +548,7 @@ def format_html(summary: AuditSummary) -> str:
     (function () {{
       var activeSeverity = 'all';
       var activeRule = '';
+      var fixableOnly = false;
       var hidePassing = false;
       var searchInput = document.getElementById('issue-search');
       var statusEl = document.getElementById('filter-status');
@@ -518,7 +562,7 @@ def format_html(summary: AuditSummary) -> str:
         document.querySelectorAll('[data-file-card]').forEach(function (card) {{
           var rows = card.querySelectorAll('tr[data-severity]');
           if (!rows.length) {{
-            var hideEmptyCard = hidePassing || activeSeverity !== 'all' || Boolean(activeRule) || Boolean(query);
+            var hideEmptyCard = hidePassing || fixableOnly || activeSeverity !== 'all' || Boolean(activeRule) || Boolean(query);
             card.hidden = hideEmptyCard;
             if (!hideEmptyCard) {{ visibleCards += 1; }}
             return;
@@ -528,8 +572,9 @@ def format_html(summary: AuditSummary) -> str:
           rows.forEach(function (row) {{
             var sevOk = activeSeverity === 'all' || row.getAttribute('data-severity') === activeSeverity;
             var ruleOk = !activeRule || row.getAttribute('data-rule') === activeRule;
+            var fixOk = !fixableOnly || row.getAttribute('data-fixable') === 'true';
             var textOk = !query || cardText.indexOf(query) !== -1 || row.textContent.toLowerCase().indexOf(query) !== -1;
-            var show = sevOk && ruleOk && textOk;
+            var show = sevOk && ruleOk && fixOk && textOk;
             row.hidden = !show;
             if (show) {{
               cardVisible += 1;
@@ -581,6 +626,15 @@ def format_html(summary: AuditSummary) -> str:
         }});
       }}
 
+      var fixableBtn = document.getElementById('toggle-fixable');
+      if (fixableBtn) {{
+        fixableBtn.addEventListener('click', function () {{
+          fixableOnly = !fixableOnly;
+          fixableBtn.setAttribute('aria-pressed', String(fixableOnly));
+          applyFilters();
+        }});
+      }}
+
       var passingBtn = document.getElementById('toggle-passing');
       if (passingBtn) {{
         passingBtn.addEventListener('click', function () {{
@@ -595,8 +649,10 @@ def format_html(summary: AuditSummary) -> str:
         resetBtn.addEventListener('click', function () {{
           activeSeverity = 'all';
           activeRule = '';
+          fixableOnly = false;
           hidePassing = false;
           if (searchInput) {{ searchInput.value = ''; }}
+          if (fixableBtn) {{ fixableBtn.setAttribute('aria-pressed', 'false'); }}
           if (passingBtn) {{ passingBtn.setAttribute('aria-pressed', 'false'); }}
           document.querySelectorAll('[data-filter]').forEach(function (other) {{
             other.setAttribute('aria-pressed', String(other.getAttribute('data-filter') === 'all'));

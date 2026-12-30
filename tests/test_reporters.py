@@ -65,8 +65,10 @@ class ReporterTests(unittest.TestCase):
         self.assertEqual(driver["name"], "OpenA11y")
         self.assertEqual(len(driver["rules"]), len(RULES_REGISTRY))
         img_alt_rule = next(r for r in driver["rules"] if r["id"] == "img-alt")
-        self.assertTrue(img_alt_rule["helpUri"].startswith("https://"))
+        self.assertEqual(img_alt_rule["helpUri"], "https://www.w3.org/WAI/WCAG22/quickref/#non-text-content")
         self.assertTrue(img_alt_rule["properties"]["fixable"])
+        contrast_rule = next(r for r in driver["rules"] if r["id"] == "color-contrast")
+        self.assertEqual(contrast_rule["helpUri"], "https://www.w3.org/WAI/WCAG22/quickref/#contrast-minimum")
 
         results = run["results"]
         self.assertEqual(len(results), 2)
@@ -85,7 +87,10 @@ class ReporterTests(unittest.TestCase):
         self.assertIn("Issues by Rule", html_report)
         self.assertIn('data-filter="critical"', html_report)
         self.assertIn('data-rule-filter="img-alt"', html_report)
+        self.assertIn('id="toggle-fixable"', html_report)
         self.assertIn('id="toggle-passing"', html_report)
+        self.assertIn('data-fixable="true"', html_report)
+        self.assertIn('AUTO-FIX', html_report)
         self.assertIn('id="issue-search"', html_report)
         self.assertIn('id="filter-status"', html_report)
         self.assertIn('id="empty-filter-msg"', html_report)

@@ -91,3 +91,9 @@
 - [x] 12 new WCAG 2.1/2.2 & WAI-ARIA rules (92 total): `label-title-only`, `table-duplicate-name`, `presentation-table-semantics`, `aria-deprecated-role`, `aria-errormessage-invalid`, `focusable-disabled`, `native-aria-conflict`, `aria-allowed-attr`, `canvas-alt`, `select-option-empty`, `table-caption-empty`, and `bdo-dir`
 - [x] Safe auto-fixes for `aria-deprecated-role` and `focusable-disabled`, plus template `autofocus` boolean normalization, backtick JSX style literals, and non-CSS `<style>` block skipping in Svelte/Astro
 - [x] Strict `.opena11y.json` validation (`failOn`, `minScore`, `minSeverity`), `minSeverity` config support across scan/watch, SARIF `helpUri` & `fixable` metadata, and HTML report "Hide passing" toggle
+
+## Phase 16: 100 WCAG/ARIA Rules, Color Math Expressions, Template Paste/Font Support & Reporter Triage (Complete)
+- [x] CSS math (`calc()`, `min()`, `max()`, `clamp()`) inside color function channels, `%` units inside font-size math expressions, and unquoted `@import url(...)` expansion
+- [x] 8 new WCAG 2.1/2.2 & WAI-ARIA rules (100 total): `accessible-auth-paste` (WCAG 3.3.8), `anchor-is-valid`, `no-redundant-role`, `aria-unsupported-elements`, `html-dir-valid`, `tabindex-valid`, `label-for-exists`, and `aria-owns-cycle` (plus expanded `aria-allowed-attr` support for `aria-expanded`, `aria-level`, `aria-posinset`, `aria-setsize`, and grid/table attributes)
+- [x] Safe auto-fix for `no-redundant-role`, plus paste-blocking handler normalization (`onPaste`, `@paste.prevent`, `on:paste|preventDefault`) and JSX `font` shorthand support across React, Vue, and Svelte templates
+- [x] Criterion-specific W3C WCAG 2.2 `helpUri` anchors in SARIF v2.1.0 output and `[AUTO-FIX]` badges + "Fixable only" filter toggle in self-contained HTML reports
