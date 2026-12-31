@@ -97,3 +97,9 @@
 - [x] 8 new WCAG 2.1/2.2 & WAI-ARIA rules (100 total): `accessible-auth-paste` (WCAG 3.3.8), `anchor-is-valid`, `no-redundant-role`, `aria-unsupported-elements`, `html-dir-valid`, `tabindex-valid`, `label-for-exists`, and `aria-owns-cycle` (plus expanded `aria-allowed-attr` support for `aria-expanded`, `aria-level`, `aria-posinset`, `aria-setsize`, and grid/table attributes)
 - [x] Safe auto-fix for `no-redundant-role`, plus paste-blocking handler normalization (`onPaste`, `@paste.prevent`, `on:paste|preventDefault`) and JSX `font` shorthand support across React, Vue, and Svelte templates
 - [x] Criterion-specific W3C WCAG 2.2 `helpUri` anchors in SARIF v2.1.0 output and `[AUTO-FIX]` badges + "Fixable only" filter toggle in self-contained HTML reports
+
+## Phase 17: 104 WCAG/ARIA Rules, Layered Background Contrast, Template Bindings & HTML QuickRef Links (Complete)
+- [x] 4 new WCAG 2.1/2.2 & WAI-ARIA rules (104 total): `aria-text`, `embed-alt`, `focusable-no-name`, and `label-multiple-controls`, plus WAI-ARIA integer attribute validation (`aria-posinset`, `aria-setsize`, `aria-colcount`, `aria-rowcount`, `aria-colindex`, `aria-rowindex`, `aria-colspan`, `aria-rowspan`), native `<input>` switch/slider/spinbutton exemptions in `aria-required-attr`, and `<input type="hidden">` checks in `aria-unsupported-elements`
+- [x] Bottom-to-top alpha compositing across multi-layer CSS `background` stacks (scrim gradients over solid/gradient bases), cascade-ordered `font` shorthand/longhand resolution, and WCAG 1.4.3 disabled control contrast exemption
+- [x] Vue `:value`/`:dir` and Svelte `{value}`/`{dir}` binding preservation, plus safe `aria-unsupported-elements` auto-fix
+- [x] Criterion-specific W3C WCAG 2.2 QuickRef links directly inside self-contained HTML reports

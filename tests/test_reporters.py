@@ -98,6 +98,8 @@ class ReporterTests(unittest.TestCase):
         self.assertIn('class="table-wrap" tabindex="0" role="region"', html_report)
         self.assertIn("min-height: 44px;", html_report)
         self.assertIn('href="#report-main"', html_report)
+        self.assertIn('href="https://www.w3.org/WAI/WCAG22/quickref/#non-text-content"', html_report)
+        self.assertIn('>1.1.1 (Level A)</a>', html_report)
         # Ensure HTML snippets are escaped, not raw tags
         self.assertIn("&lt;img src=&quot;banner.png&quot;&gt;", html_report)
 

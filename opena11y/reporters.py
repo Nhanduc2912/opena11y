@@ -403,12 +403,13 @@ def format_html(summary: AuditSummary) -> str:
                     if issue.snippet
                     else ""
                 )
+                wcag_uri = html.escape(_wcag_help_uri(issue.wcag))
                 rows.append(
                     f'<tr data-severity="{sev}" data-rule="{html.escape(issue.rule_id)}" data-fixable="{"true" if is_fixable else "false"}">'
                     f"<td>{issue.line}:{issue.column}</td>"
                     f'<td><span class="sev sev-{sev}">{sev.upper()}</span></td>'
                     f"<td><code>{html.escape(issue.rule_id)}</code>{fix_badge_html}</td>"
-                    f"<td>{html.escape(issue.wcag)}</td>"
+                    f'<td><a class="wcag-link" href="{wcag_uri}" target="_blank" rel="noopener noreferrer">{html.escape(issue.wcag)}</a></td>'
                     f"<td>{html.escape(issue.message)}{snippet_html}"
                     f'<div class="fix"><strong>Fix:</strong> {html.escape(issue.suggestion)}</div></td>'
                     "</tr>"
@@ -511,6 +512,8 @@ def format_html(summary: AuditSummary) -> str:
     .sev-moderate {{ background: #fef3c7; color: #78350f; }}
     .sev-minor {{ background: #e0f2fe; color: #0c4a6e; }}
     .fix-badge {{ display: inline-block; margin-left: 0.35rem; padding: 0.1rem 0.38rem; border-radius: 4px; font-size: 0.7rem; font-weight: 700; background: #dcfce7; color: #14532d; vertical-align: middle; }}
+    .wcag-link {{ color: #1d4ed8; font-weight: 600; }}
+    .wcag-link:focus-visible {{ outline: 2px solid #1d4ed8; outline-offset: 2px; border-radius: 3px; }}
     pre {{ background: #f1f5f9; color: #0f172a; padding: 0.45rem 0.6rem; border-radius: 4px; overflow-x: auto; margin: 0.45rem 0; font-size: 0.82rem; }}
     pre:focus-visible {{ outline: 2px solid #1d4ed8; outline-offset: 2px; }}
     .fix {{ color: #1e293b; margin-top: 0.3rem; font-size: 0.88rem; }}
