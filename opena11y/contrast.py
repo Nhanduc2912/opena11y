@@ -1410,30 +1410,48 @@ def _parse_gradient_color(text: str, current_color: RGBA | None = None) -> RGBA 
     )
 
 
+def _parse_background_layer(layer: str, current_color: RGBA | None = None) -> tuple[RGBA | None, bool]:
+    """Return (color, is_gradient) for a single CSS background layer."""
+    if _GRADIENT_RE.search(layer):
+        return _parse_gradient_color(layer, current_color=current_color), True
+    color: RGBA | None = None
+    for tok in split_css_tokens(layer):
+        low = tok.lower()
+        if low in _BG_KEYWORDS or low.startswith("url(") or ("/" in tok and "(" not in tok):
+            continue
+        parsed = parse_color(tok, current_color=current_color)
+        if parsed is not None:
+            color = parsed
+    return color, False
+
+
 def parse_background_color(value: str, current_color: RGBA | None = None) -> RGBA | None:
-    """Extract the solid background color from a CSS background or background-color declaration."""
+    """Extract and composite solid/gradient color(s) from CSS background or background-color."""
     text = _IMPORTANT_RE.sub("", value.strip()).strip()
     if not text:
         return None
     direct = parse_color(text, current_color=current_color)
     if direct is not None:
         return direct
-    layers = _split_top_level_commas(text)
+    layers = [layer.strip() for layer in _split_top_level_commas(text) if layer.strip()]
     if not layers:
         return None
-    final_layer = layers[-1].strip()
-    if not final_layer:
+    if len(layers) == 1:
+        color, _ = _parse_background_layer(layers[0], current_color=current_color)
+        return color
+
+    acc, _ = _parse_background_layer(layers[-1], current_color=current_color)
+    if acc is None:
         return None
-    if _GRADIENT_RE.search(final_layer):
-        return _parse_gradient_color(final_layer, current_color=current_color)
-    for tok in split_css_tokens(final_layer):
-        low = tok.lower()
-        if low in _BG_KEYWORDS or low.startswith("url(") or ("/" in tok and "(" not in tok):
+    for layer in reversed(layers[:-1]):
+        layer_color, is_grad = _parse_background_layer(layer, current_color=current_color)
+        if layer_color is None:
+            if is_grad:
+                return None
             continue
-        parsed = parse_color(tok, current_color=current_color)
-        if parsed is not None:
-            return parsed
-    return None
+        if layer_color.a > 0.0:
+            acc = composite_over(layer_color, acc) if layer_color.a < 1.0 else layer_color
+    return acc
 
 
 def composite_over(fg: RGBA, bg: RGBA) -> RGBA:

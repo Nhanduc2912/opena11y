@@ -2339,10 +2339,19 @@ def _node_css_declarations(node: HtmlNode, sheet_rules: dict[str, dict[str, str]
 
 
 def _extract_font_props(decls: dict[str, str]) -> tuple[str | None, str | None]:
-    """Return (font_size, font_weight) considering both individual properties and font shorthand."""
-    sh_weight, sh_size = parse_font_shorthand(decls["font"]) if "font" in decls else (None, None)
-    size_val = decls.get("font-size") or sh_size
-    weight_val = decls.get("font-weight") or sh_weight
+    """Return (font_size, font_weight) respecting CSS cascade order across font and longhands."""
+    size_val: str | None = None
+    weight_val: str | None = None
+    for prop, val in decls.items():
+        if prop == "font":
+            sh_weight, sh_size = parse_font_shorthand(val)
+            if sh_size is not None:
+                size_val = sh_size
+                weight_val = sh_weight or "normal"
+        elif prop == "font-size":
+            size_val = val
+        elif prop == "font-weight":
+            weight_val = val
     return size_val, weight_val
 
 
@@ -2483,9 +2492,17 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
         inherited_opacity: float,
         parent_font_px: float,
         inherited_visible: bool = True,
+        inherited_disabled: bool = False,
     ) -> None:
         if node.tag in {"head", "script", "style", "noscript", "template", "svg"} or _is_hidden_node(node):
             return
+
+        aria_disabled_val = (node.attr("aria-disabled") or "").strip().lower()
+        is_self_disabled = node.has_attr("disabled") or aria_disabled_val == "true"
+        is_disabled = inherited_disabled or is_self_disabled
+        child_disabled = inherited_disabled or aria_disabled_val == "true" or (
+            node.tag == "fieldset" and node.has_attr("disabled")
+        )
 
         raw_decls = _node_css_declarations(node, sheet_rules)
         local_vars = extract_css_variables(raw_decls)
@@ -2528,7 +2545,7 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
             if parse_font_size_px(merged_font["font-size"], rem_px=root_font_px, em_px=parent_font_px) is not None:
                 merged_font["font-size"] = f"{node_font_px:g}px"
 
-        if visible and explicit and node.text_parts and not node.tag.startswith("#"):
+        if visible and explicit and not is_disabled and node.text_parts and not node.tag.startswith("#"):
             effective_fg = RGBA(fg.r, fg.g, fg.b, fg.a * opacity) if opacity < 1.0 else fg
             large = is_large_text(node.tag, merged_font, rem_px=root_font_px, em_px=node_font_px)
             ratio = contrast_ratio(effective_fg, bg)
@@ -2544,7 +2561,8 @@ def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> li
                 ))
 
         for child in node.children:
-            visit(child, fg, bg, merged_font, explicit, node_vars, opacity, node_font_px, visible)
+            next_disabled = False if (node.tag == "fieldset" and child.tag == "legend") else child_disabled
+            visit(child, fg, bg, merged_font, explicit, node_vars, opacity, node_font_px, visible, next_disabled)
 
     visit(root, BLACK, WHITE, {}, False, root_vars, 1.0, root_font_px, True)
     return issues

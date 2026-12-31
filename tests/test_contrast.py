@@ -483,6 +483,19 @@ class ContrastTests(unittest.TestCase):
             self.assertEqual(rules[":root"]["--accent"], "#1d4ed8")
             self.assertEqual(rules[".btn"]["color"], "var(--accent)")
 
+    def test_layered_background_compositing(self) -> None:
+        # Translucent dark scrim over white background -> medium-dark composite (~#666666)
+        scrim = parse_background_color("linear-gradient(rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0.6)), #ffffff")
+        self.assertIsNotNone(scrim)
+        assert scrim is not None
+        self.assertAlmostEqual(scrim.r, 102, delta=1)
+        self.assertGreaterEqual(contrast_ratio(WHITE, scrim), 4.5)
+        self.assertLess(contrast_ratio(RGBA(17, 17, 17, 1.0), scrim), 3.5)
+
+        # High-variance gradient top layer returns None; url() falls back to bottom layer color
+        self.assertEqual(parse_background_color("url(hero.jpg), #ffffff"), WHITE)
+        self.assertIsNone(parse_background_color("linear-gradient(#ffffff, #000000), #111111"))
+
 
 if __name__ == "__main__":
     unittest.main()

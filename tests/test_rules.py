@@ -1570,6 +1570,30 @@ class RuleEngineTests(unittest.TestCase):
         </html>"""
         self.assertEqual(self._rule_ids(good_html), [])
 
+    def test_contrast_font_cascade_layered_bg_and_disabled_exemption(self) -> None:
+        html_doc = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Contrast Cascade &amp; Disabled</title>
+          <style>
+            .hero { color: #ffffff; background: linear-gradient(rgba(0, 0, 0, 0.65), rgba(0, 0, 0, 0.65)), #ffffff; }
+            .big { font-size: 24px; font-weight: 700; color: #888888; background: #ffffff; }
+            .big.reset { font: 14px/1.4 sans-serif; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <div class="hero"><p>White text over dark scrim passes</p></div>
+            <p class="big">Large bold #888888 passes AA (3.54 &gt;= 3.0)</p>
+            <p class="big reset">Reset by font shorthand to 14px normal fails AA (3.54 &lt; 4.5)</p>
+            <button type="button" disabled style="color: #cccccc; background-color: #ffffff;">Disabled button</button>
+            <div role="button" tabindex="0" aria-disabled="true" style="color: #cccccc; background-color: #ffffff;">Aria disabled</div>
+          </main>
+        </body>
+        </html>"""
+        issues = run_rules(parse_html(html_doc), "test.html", html_doc)
+        self.assertEqual([(i.rule_id, i.line) for i in issues], [("color-contrast", 15)])
+
 
 if __name__ == "__main__":
     unittest.main()
