@@ -83,6 +83,12 @@ ARIA_ENUM_VALUES: dict[str, frozenset[str]] = {
 }
 
 _ARIA_RELEVANT_TOKENS: frozenset[str] = frozenset({"additions", "removals", "text", "all"})
+_ARIA_POS_INT_ATTRS: frozenset[str] = frozenset({
+    "aria-posinset", "aria-colindex", "aria-rowindex", "aria-colspan", "aria-rowspan",
+})
+_ARIA_SIZE_INT_ATTRS: frozenset[str] = frozenset({
+    "aria-setsize", "aria-colcount", "aria-rowcount",
+})
 _DEPRECATED_ARIA_ROLES: frozenset[str] = frozenset({"directory"})
 
 ROLE_REQUIRED_ARIA: dict[str, tuple[str, ...]] = {
@@ -955,6 +961,38 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="Circular aria-owns relationships corrupt the accessibility tree and can crash or stall screen readers.",
         suggestion="Ensure aria-owns only references descendant or sibling element IDs outside the element's ancestor chain.",
     ),
+    "aria-text": RuleInfo(
+        rule_id="aria-text",
+        title="Elements with role=\"text\" must not contain focusable descendants",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="role=\"text\" flattens descendant nodes into static text for screen readers, hiding nested focusable controls from assistive technology.",
+        suggestion="Remove role=\"text\" or move links, buttons, and focusable elements outside the role=\"text\" container.",
+    ),
+    "embed-alt": RuleInfo(
+        rule_id="embed-alt",
+        title="<embed> elements must have an accessible name",
+        wcag="1.1.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Embedded plugin/media objects without title, aria-label, or aria-labelledby cannot be identified by screen-reader users.",
+        suggestion="Add a descriptive title, aria-label, or aria-labelledby on <embed> (or aria-hidden=\"true\" if decorative).",
+    ),
+    "focusable-no-name": RuleInfo(
+        rule_id="focusable-no-name",
+        title="Keyboard-focusable elements must have an accessible name",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Elements placed in the Tab order via tabindex >= 0 without text or an accessible label create silent focus stops for screen-reader users.",
+        suggestion="Add visible text, aria-label, aria-labelledby, or title, or remove tabindex=\"0\" if the element is not interactive.",
+    ),
+    "label-multiple-controls": RuleInfo(
+        rule_id="label-multiple-controls",
+        title="<label> elements must not wrap multiple form controls",
+        wcag="1.3.1 / 4.1.2 (Level A)",
+        severity=Severity.MODERATE,
+        description="A <label> can only programmatically label a single control; wrapping multiple inputs leaves additional controls unlabeled.",
+        suggestion="Use a separate <label for=\"...\"> for each form control and wrap related controls in a <fieldset> with <legend>.",
+    ),
 }
 
 
@@ -1469,6 +1507,25 @@ def check_aria_valid_attr(root: HtmlNode, file_path: str, lines: list[str]) -> l
                         node.column,
                         lines,
                     ))
+                continue
+            if attr_name in _ARIA_POS_INT_ATTRS or attr_name in _ARIA_SIZE_INT_ATTRS:
+                val_clean = (attr_val or "").strip()
+                if val_clean.lower() == "dynamic":
+                    continue
+                is_valid_int = False
+                if _TABINDEX_INT_RE.match(val_clean):
+                    num = int(val_clean)
+                    is_valid_int = num >= 1 or (attr_name in _ARIA_SIZE_INT_ATTRS and num == -1)
+                if not is_valid_int:
+                    expected = "an integer >= 1 (or -1 if unknown)" if attr_name in _ARIA_SIZE_INT_ATTRS else "a positive integer >= 1"
+                    issues.append(_make_issue(
+                        "aria-valid-attr",
+                        f"Invalid value '{attr_val or ''}' for {attr_name} on <{node.tag}>; expected {expected}.",
+                        file_path,
+                        node.line,
+                        node.column,
+                        lines,
+                    ))
     return issues
 
 
@@ -1482,10 +1539,16 @@ def check_aria_required_attr(root: HtmlNode, file_path: str, lines: list[str]) -
         required = ROLE_REQUIRED_ARIA.get(primary_role)
         if not required:
             continue
-        # Native <input type="checkbox|radio"> and <h1>-<h6>/<option> carry implicit semantics
-        if primary_role in {"checkbox", "radio"} and node.tag == "input":
+        # Native <input> controls and <h1>-<h6>/<option> carry implicit state/value semantics
+        if node.tag == "input":
             input_type = (node.attr("type") or "").strip().lower()
-            if input_type == primary_role:
+            if primary_role in {"checkbox", "radio"} and input_type == primary_role:
+                continue
+            if primary_role == "switch" and input_type == "checkbox":
+                continue
+            if primary_role == "slider" and input_type == "range":
+                continue
+            if primary_role == "spinbutton" and input_type == "number":
                 continue
         if primary_role == "heading" and node.tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
             continue
@@ -5345,16 +5408,128 @@ def check_aria_owns_cycle(root: HtmlNode, file_path: str, lines: list[str]) -> l
 def check_aria_unsupported_elements(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     issues: list[Issue] = []
     for node in root.walk():
-        if node.tag not in _ARIA_UNSUPPORTED_TAGS:
+        is_hidden_input = node.tag == "input" and (node.attr("type") or "").strip().lower() == "hidden"
+        if node.tag not in _ARIA_UNSUPPORTED_TAGS and not is_hidden_input:
             continue
         bad_attrs = [
             attr for attr in sorted(node.attrs)
             if attr == "role" or attr.startswith("aria-")
         ]
         if bad_attrs:
+            tag_desc = '<input type="hidden">' if is_hidden_input else f"<{node.tag}>"
             issues.append(_make_issue(
                 "aria-unsupported-elements",
-                f"Non-rendered <{node.tag}> element must not carry ARIA attributes ({', '.join(bad_attrs)}).",
+                f"Non-rendered {tag_desc} element must not carry ARIA attributes ({', '.join(bad_attrs)}).",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+_DEDICATED_NAMED_ROLES: frozenset[str] = (
+    _ARIA_COMMAND_ROLES
+    | _ARIA_TOGGLE_INPUT_ROLES
+    | _ARIA_VALUE_INPUT_ROLES
+    | frozenset({"treeitem", "tooltip", "dialog", "alertdialog", "meter", "progressbar", "img", "presentation", "none"})
+)
+_NATIVE_NAMED_TAGS: frozenset[str] = frozenset({
+    "a", "area", "button", "input", "select", "textarea", "summary", "iframe",
+})
+
+
+def check_aria_text(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) != "text":
+            continue
+        for desc in node.walk():
+            if desc is node or _is_hidden_subtree(desc):
+                continue
+            if _is_keyboard_focusable(desc):
+                issues.append(_make_issue(
+                    "aria-text",
+                    f'<{node.tag} role="text"> contains focusable <{desc.tag}> descendant.',
+                    file_path,
+                    node.line,
+                    node.column,
+                    lines,
+                ))
+                break
+    return issues
+
+
+def check_embed_alt(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "embed" or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) in {"presentation", "none"}:
+            continue
+        has_name = bool(
+            (node.attr("title") or "").strip()
+            or (node.attr("aria-label") or "").strip()
+            or (node.attr("aria-labelledby") or "").strip()
+        )
+        if not has_name:
+            issues.append(_make_issue(
+                "embed-alt",
+                "<embed> element is missing an accessible name (title, aria-label, or aria-labelledby).",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_focusable_no_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or node.tag in _NATIVE_NAMED_TAGS or _is_hidden_subtree(node):
+            continue
+        if not node.has_attr("tabindex"):
+            continue
+        raw_tab = (node.attr("tabindex") or "").strip()
+        if not _TABINDEX_INT_RE.match(raw_tab) or int(raw_tab) < 0:
+            continue
+        role = _primary_role(node)
+        if role in _DEDICATED_NAMED_ROLES:
+            continue
+        if not _has_accessible_name(node):
+            issues.append(_make_issue(
+                "focusable-no-name",
+                f'Focusable <{node.tag} tabindex="{raw_tab}"> has no discernible text or accessible name.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_label_multiple_controls(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "label" or _is_hidden_subtree(node):
+            continue
+        controls: list[HtmlNode] = []
+        stack = list(node.children)
+        while stack:
+            curr = stack.pop(0)
+            if curr.tag == "label" or _is_hidden_node(curr):
+                continue
+            is_hidden_input = curr.tag == "input" and (curr.attr("type") or "").strip().lower() == "hidden"
+            if curr.tag in _LABELABLE_TAGS and not is_hidden_input:
+                controls.append(curr)
+            stack[0:0] = curr.children
+        if len(controls) > 1:
+            issues.append(_make_issue(
+                "label-multiple-controls",
+                f"<label> wraps {len(controls)} form controls; associate each <label> with at most one control.",
                 file_path,
                 node.line,
                 node.column,
@@ -5459,6 +5634,10 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "tabindex-valid": check_tabindex_valid,
     "label-for-exists": check_label_for_exists,
     "aria-owns-cycle": check_aria_owns_cycle,
+    "aria-text": check_aria_text,
+    "embed-alt": check_embed_alt,
+    "focusable-no-name": check_focusable_no_name,
+    "label-multiple-controls": check_label_multiple_controls,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,

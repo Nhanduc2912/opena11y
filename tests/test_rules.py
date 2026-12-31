@@ -1470,7 +1470,7 @@ class RuleEngineTests(unittest.TestCase):
         from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
 
         self.assertEqual(set(ALL_RULE_CHECKS), set(RULES_REGISTRY))
-        self.assertEqual(len(RULES_REGISTRY), 100)
+        self.assertGreaterEqual(len(RULES_REGISTRY), 100)
 
         bad_html = """<!DOCTYPE html>
         <html lang="en" dir="left">
@@ -1506,6 +1506,65 @@ class RuleEngineTests(unittest.TestCase):
             <input id="user-name" type="text">
             <div role="menu" aria-owns="menu-child-1"></div>
             <div id="menu-child-1" role="menuitem">Settings</div>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
+    def test_phase17_wcag_and_aria_rules(self) -> None:
+        from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
+
+        self.assertEqual(set(ALL_RULE_CHECKS), set(RULES_REGISTRY))
+        self.assertEqual(len(RULES_REGISTRY), 104)
+
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 17 Rules</title></head>
+        <body>
+          <main>
+            <div role="text">Read <a href="/docs">docs</a> now</div>
+            <embed src="chart.swf" width="200" height="100">
+            <div tabindex="0"></div>
+            <span tabindex="0" role="group"></span>
+            <label>Full Name
+              <input type="text" name="first">
+              <input type="text" name="last">
+            </label>
+            <div role="list">
+              <div role="listitem" aria-posinset="0" aria-setsize="-2">Item</div>
+            </div>
+            <div role="grid" aria-colcount="abc">
+              <div role="row"><div role="gridcell" aria-colindex="0">Cell</div></div>
+            </div>
+            <input type="hidden" name="csrf" aria-label="Token">
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("aria-text"), 1)
+        self.assertEqual(found.count("embed-alt"), 1)
+        self.assertEqual(found.count("focusable-no-name"), 2)
+        self.assertEqual(found.count("label-multiple-controls"), 1)
+        self.assertEqual(found.count("aria-valid-attr"), 4)
+        self.assertEqual(found.count("aria-unsupported-elements"), 1)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 17 Pass</title></head>
+        <body>
+          <main>
+            <embed src="chart.swf" title="Quarterly sales chart">
+            <embed src="spacer.swf" aria-hidden="true">
+            <div tabindex="0" aria-label="Interactive canvas"></div>
+            <div tabindex="0">Keyboard scrollable notes</div>
+            <label>First Name <input type="text" name="first"></label>
+            <label>Notes <input type="hidden" name="h"><textarea></textarea></label>
+            <input type="checkbox" role="switch" aria-label="Dark mode">
+            <input type="range" aria-label="Volume">
+            <div role="list">
+              <div role="listitem" aria-posinset="1" aria-setsize="-1">Dynamic total item</div>
+            </div>
+            <input type="hidden" name="csrf" value="abc">
           </main>
         </body>
         </html>"""
