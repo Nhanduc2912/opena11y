@@ -25,6 +25,7 @@ AUTO_FIXABLE_RULES: frozenset[str] = frozenset({
     "aria-deprecated-role",
     "focusable-disabled",
     "no-redundant-role",
+    "aria-unsupported-elements",
 })
 
 _BCP47_TAG_RE = re.compile(r"^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{1,8})*$")
@@ -118,6 +119,15 @@ _REDUNDANT_ROLE_TAG_RE = re.compile(
 _ROLE_ATTR_REMOVE_RE = re.compile(
     r"\s*(?<![a-zA-Z0-9_:-])role\s*=\s*(['\"])\s*([a-zA-Z]+)\s*\1",
     re.IGNORECASE,
+)
+_ARIA_UNSUPPORTED_TAG_RE = re.compile(
+    r"<(head|meta|link|script|style|title|base|template|noscript)\b([^>]*)>"
+    r"|<input\b([^>]*?(?<![a-zA-Z0-9_:-])type\s*=\s*(?:(['\"])hidden\4|hidden(?=$|[\s/>]))[^>]*)>",
+    re.IGNORECASE | re.DOTALL,
+)
+_UNSUPPORTED_ARIA_ATTR_REMOVE_RE = re.compile(
+    r"\s*(?<![a-zA-Z0-9_:-])(?:role|aria-[a-zA-Z0-9-]+)(?:\s*=\s*(?:(['\"]).*?\1|[^\s/>]+))?",
+    re.IGNORECASE | re.DOTALL,
 )
 def _is_bad_zoom_directive(part: str) -> bool:
     cleaned = part.strip().lower().replace(" ", "")
@@ -417,6 +427,28 @@ def fix_html_text(
 
     if "no-redundant-role" not in disabled:
         updated = _REDUNDANT_ROLE_TAG_RE.sub(_fix_redundant_role, updated)
+
+    def _fix_unsupported_aria(match: re.Match[str]) -> str:
+        is_hidden_input = match.group(1) is None
+        tag_name = "input" if is_hidden_input else match.group(1)
+        attrs = match.group(3) if is_hidden_input else match.group(2)
+        new_attrs, sub_count = _UNSUPPORTED_ARIA_ATTR_REMOVE_RE.subn("", attrs)
+        if sub_count == 0:
+            return match.group(0)
+        line = updated[: match.start()].count("\n") + 1
+        tag_desc = '<input type="hidden">' if is_hidden_input else f"<{tag_name.lower()}>"
+        changes.append(FixChange(
+            file_path=file_path,
+            rule_id="aria-unsupported-elements",
+            line=line,
+            description=f"Removed unsupported ARIA role/attributes from non-rendered {tag_desc}.",
+        ))
+        if new_attrs and not new_attrs[0].isspace() and new_attrs != "/":
+            new_attrs = " " + new_attrs
+        return f"<{tag_name}{new_attrs}>"
+
+    if "aria-unsupported-elements" not in disabled:
+        updated = _ARIA_UNSUPPORTED_TAG_RE.sub(_fix_unsupported_aria, updated)
     return updated, changes
 
 

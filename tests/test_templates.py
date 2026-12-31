@@ -518,6 +518,28 @@ class TemplateAdapterTests(unittest.TestCase):
         svelte_report = scan_file(svelte)
         self.assertEqual([(i.rule_id, i.line) for i in svelte_report.issues], [("accessible-auth-paste", 2)])
 
+    def test_vue_and_svelte_value_and_dir_bindings(self) -> None:
+        vue = self.root / "DirAndValue.vue"
+        vue.write_text(
+            "<template>\n"
+            "  <div :dir=\"textDir\">\n"
+            "    <bdo :dir=\"overrideDir\">12345</bdo>\n"
+            "    <input type=\"button\" :value=\"submitLabel\" />\n"
+            "  </div>\n"
+            "</template>\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(scan_file(vue).issues, [])
+
+        svelte = self.root / "DirAndValue.svelte"
+        svelte.write_text(
+            "<script>export let dir = 'rtl'; export let value = 'Go';</script>\n"
+            "<bdo {dir}>12345</bdo>\n"
+            "<input type=\"button\" {value} />\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(scan_file(svelte).issues, [])
+
 
 if __name__ == "__main__":
     unittest.main()

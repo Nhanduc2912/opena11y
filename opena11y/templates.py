@@ -68,8 +68,8 @@ _ASTRO_FRONTMATTER_RE = re.compile(r"\A[ \t]*---[ \t]*\r?\n.*?\r?\n---(?=[ \t]*(
 _ASTRO_SCRIPT_RE = re.compile(r"<script(?:\s[^>]*)?>.*?</script\s*>", re.IGNORECASE | re.DOTALL)
 _SVELTE_SHORTHAND_ATTRS = frozenset({
     "alt", "title", "id", "for", "href", "src", "role", "autocomplete", "type",
-    "tabindex", "accesskey", "headers", "lang", "disabled", "hidden", "muted",
-    "autoplay", "autofocus", "readonly",
+    "tabindex", "accesskey", "headers", "lang", "dir", "value", "disabled",
+    "hidden", "muted", "autoplay", "autofocus", "readonly",
 })
 
 _HTML_TAG_NAMES = frozenset({
@@ -145,7 +145,7 @@ def _extract_vue_template(source: str) -> str:
         val = match.group(3).strip()
         if attr_name.startswith("aria-") or attr_name in {
             "alt", "title", "for", "href", "src", "role", "autocomplete", "type", "id",
-            "accesskey", "headers", "lang", "usemap",
+            "accesskey", "headers", "lang", "dir", "value", "usemap",
         }:
             # Preserve string literal if quoted inside binding, otherwise mark dynamic
             if (val.startswith("'") and val.endswith("'")) or (val.startswith('"') and val.endswith('"')):

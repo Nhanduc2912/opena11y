@@ -314,6 +314,28 @@ class ScannerAndFixerTests(unittest.TestCase):
         self.assertIn('<main id="content"><button type="button">Save</button></main>', fixed)
         self.assertEqual(scan_path(doc).total_issues, 0)
 
+    def test_fixer_strips_aria_from_unsupported_elements(self) -> None:
+        doc = self.root / "unsupported_aria.html"
+        doc.write_text(
+            '<html lang="en"><head><title>Unsupported ARIA</title>'
+            '<meta name="description" content="Docs" aria-label="Ignored">'
+            '<script role="application" data-role="keep"></script></head>'
+            '<body><main>'
+            '<input type="hidden" name="csrf" aria-label="Token" />'
+            '</main></body></html>',
+            encoding="utf-8",
+        )
+        changes = fix_path(doc, apply=True)
+        self.assertEqual(
+            [c.rule_id for c in changes],
+            ["aria-unsupported-elements", "aria-unsupported-elements", "aria-unsupported-elements"],
+        )
+        fixed = doc.read_text(encoding="utf-8")
+        self.assertIn('<meta name="description" content="Docs">', fixed)
+        self.assertIn('<script data-role="keep"></script>', fixed)
+        self.assertIn('<input type="hidden" name="csrf" />', fixed)
+        self.assertEqual(scan_path(doc).total_issues, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
