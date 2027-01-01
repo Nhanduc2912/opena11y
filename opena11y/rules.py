@@ -993,6 +993,38 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         description="A <label> can only programmatically label a single control; wrapping multiple inputs leaves additional controls unlabeled.",
         suggestion="Use a separate <label for=\"...\"> for each form control and wrap related controls in a <fieldset> with <legend>.",
     ),
+    "valid-lang": RuleInfo(
+        rule_id="valid-lang",
+        title="Element lang attributes must use valid BCP 47 language tags",
+        wcag="3.1.2 (Level AA)",
+        severity=Severity.MODERATE,
+        description="Invalid lang attributes on inline or block elements prevent screen readers from switching pronunciation profiles accurately.",
+        suggestion="Use a valid BCP 47 language tag (e.g. lang=\"fr\" or lang=\"en-US\"), or lang=\"\" if the language is unknown.",
+    ),
+    "fieldset-legend-first": RuleInfo(
+        rule_id="fieldset-legend-first",
+        title="<legend> must be the first child element inside <fieldset>",
+        wcag="1.3.1 (Level A)",
+        severity=Severity.MODERATE,
+        description="When <legend> is not the first child of <fieldset>, assistive technologies may fail to announce it as the group label.",
+        suggestion="Move <legend> so it is the very first child element inside <fieldset>.",
+    ),
+    "figcaption-empty": RuleInfo(
+        rule_id="figcaption-empty",
+        title="<figcaption> elements must not be empty",
+        wcag="1.1.1 / 1.3.1 (Level A)",
+        severity=Severity.MINOR,
+        description="An empty <figcaption> creates a redundant caption container without conveying any description for the figure.",
+        suggestion="Provide descriptive caption text inside <figcaption>, or remove the empty <figcaption> element.",
+    ),
+    "usemap-exists": RuleInfo(
+        rule_id="usemap-exists",
+        title="Client-side image map usemap must reference an existing <map>",
+        wcag="1.1.1 / 2.4.4 / 4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="An <img> or <object> with usemap pointing to a missing or malformed map name leaves interactive image-map regions unreachable.",
+        suggestion="Set usemap=\"#map-name\" to match an existing <map name=\"map-name\"> element with <area> links.",
+    ),
 }
 
 
@@ -1018,7 +1050,7 @@ def _make_issue(rule_id: str, message: str, file_path: str, line: int, col: int,
 
 
 def _is_hidden_node(node: HtmlNode) -> bool:
-    if node.has_attr("hidden"):
+    if node.has_attr("hidden") or node.has_attr("inert"):
         return True
     if (node.attr("aria-hidden") or "").strip().lower() == "true":
         return True
@@ -1120,7 +1152,7 @@ def check_form_label(root: HtmlNode, file_path: str, lines: list[str]) -> list[I
     label_for_ids = _collect_label_for_ids(all_nodes)
     issues: list[Issue] = []
     for node in all_nodes:
-        if node.tag not in {"input", "select", "textarea"}:
+        if node.tag not in {"input", "select", "textarea"} or _is_hidden_subtree(node):
             continue
         if node.tag == "input":
             input_type = (node.attr("type") or "text").strip().lower()
@@ -1135,12 +1167,24 @@ def check_heading_order(root: HtmlNode, file_path: str, lines: list[str]) -> lis
     issues: list[Issue] = []
     prev_level = 0
     for node in root.walk():
-        if node.tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+        if _is_hidden_subtree(node):
+            continue
+        level: int | None = None
+        tag_desc = f"<{node.tag}>"
+        if node.tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and _primary_role(node) not in {"presentation", "none"}:
             level = int(node.tag[1])
+        elif _primary_role(node) == "heading":
+            raw_lvl = (node.attr("aria-level") or "").strip()
+            if raw_lvl == "":
+                level = 2
+            elif _TABINDEX_INT_RE.match(raw_lvl) and int(raw_lvl) >= 1:
+                level = int(raw_lvl)
+            tag_desc = f'<{node.tag} role="heading">'
+        if level is not None:
             if prev_level > 0 and level > prev_level + 1:
                 issues.append(_make_issue(
                     "heading-order",
-                    f"Heading <{node.tag}> skips level(s) after <h{prev_level}>.",
+                    f"Heading {tag_desc} skips level(s) after <h{prev_level}>.",
                     file_path,
                     node.line,
                     node.column,
@@ -1170,7 +1214,7 @@ def _has_accessible_name(node: HtmlNode) -> bool:
 def check_link_name(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     issues: list[Issue] = []
     for node in root.walk():
-        if node.tag == "a" and node.has_attr("href"):
+        if node.tag == "a" and node.has_attr("href") and not _is_hidden_subtree(node):
             if not _has_accessible_name(node):
                 issues.append(_make_issue("link-name", "<a> link has no discernible text or aria-label.", file_path, node.line, node.column, lines))
     return issues
@@ -3071,7 +3115,7 @@ def check_landmark_unique(root: HtmlNode, file_path: str, lines: list[str]) -> l
 def _is_hidden_by_html_attr(node: HtmlNode) -> bool:
     curr: HtmlNode | None = node
     while curr is not None:
-        if curr.has_attr("hidden"):
+        if curr.has_attr("hidden") or curr.has_attr("inert"):
             return True
         curr = curr.parent
     return False
@@ -3146,13 +3190,16 @@ def check_nested_interactive(root: HtmlNode, file_path: str, lines: list[str]) -
 def check_heading_empty(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     issues: list[Issue] = []
     for node in root.walk():
-        if node.tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+        is_native = node.tag in {"h1", "h2", "h3", "h4", "h5", "h6"} and _primary_role(node) not in {"presentation", "none"}
+        is_aria = _primary_role(node) == "heading"
+        if is_native or is_aria:
             if _is_hidden_subtree(node):
                 continue
             if not _has_accessible_name(node):
+                desc = f"<{node.tag}>" if is_native else f'<{node.tag} role="heading">'
                 issues.append(_make_issue(
                     "heading-empty",
-                    f"Heading <{node.tag}> has no accessible text.",
+                    f"Heading {desc} has no accessible text.",
                     file_path,
                     node.line,
                     node.column,
@@ -4512,7 +4559,18 @@ def check_img_alt_placeholder(root: HtmlNode, file_path: str, lines: list[str]) 
             continue
         if _primary_role(node) in {"presentation", "none"}:
             continue
-        alt = (node.attr("alt") or "").strip()
+        raw_alt = node.attr("alt")
+        if raw_alt is not None and raw_alt != "" and not raw_alt.strip():
+            issues.append(_make_issue(
+                "img-alt-placeholder",
+                f'<{node.tag}> alt attribute contains only whitespace; use alt="" for decorative images or descriptive text.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+            continue
+        alt = (raw_alt or "").strip()
         if not alt or alt.lower() == "dynamic":
             continue
         if _ALT_FILENAME_RE.match(alt) or alt.casefold() in _ALT_PLACEHOLDER_WORDS:
@@ -5056,7 +5114,8 @@ def _implicit_aria_role(node: HtmlNode) -> str:
     if tag == "hr":
         return "separator"
     if tag == "th":
-        return "columnheader"
+        scope = (node.attr("scope") or "").strip().lower()
+        return "rowheader" if scope in {"row", "rowgroup"} else "columnheader"
     if tag == "td":
         anc = node.parent
         while anc is not None:
@@ -5095,6 +5154,14 @@ def _implicit_aria_role(node: HtmlNode) -> str:
         return "dialog"
     if tag == "table":
         return "table"
+    if tag in {"section", "form"}:
+        has_name = bool(
+            (node.attr("aria-label") or "").strip()
+            or (node.attr("aria-labelledby") or "").strip()
+            or (node.attr("title") or "").strip()
+        )
+        if has_name:
+            return "region" if tag == "section" else "form"
     return ""
 
 
@@ -5556,6 +5623,124 @@ def check_label_multiple_controls(root: HtmlNode, file_path: str, lines: list[st
     return issues
 
 
+def check_valid_lang(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or node.tag == "html" or _is_hidden_subtree(node):
+            continue
+        if not node.has_attr("lang"):
+            continue
+        raw_lang = (node.attr("lang") or "").strip()
+        if not raw_lang or raw_lang.lower() == "dynamic":
+            continue
+        if not _BCP47_TAG_RE.match(raw_lang):
+            issues.append(_make_issue(
+                "valid-lang",
+                f'<{node.tag}> has invalid BCP 47 language tag lang="{raw_lang}".',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_fieldset_legend_first(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "fieldset" or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) in {"presentation", "none"}:
+            continue
+        elem_children = [c for c in node.children if not c.tag.startswith("#")]
+        if not elem_children:
+            continue
+        if elem_children[0].tag == "legend":
+            continue
+        # Find first <legend> belonging directly to this <fieldset> (stop at nested <fieldset>)
+        first_legend: HtmlNode | None = None
+        stack = list(elem_children)
+        while stack:
+            curr = stack.pop(0)
+            if curr.tag == "fieldset":
+                continue
+            if curr.tag == "legend":
+                first_legend = curr
+                break
+            stack[0:0] = [c for c in curr.children if not c.tag.startswith("#")]
+        if first_legend is not None:
+            issues.append(_make_issue(
+                "fieldset-legend-first",
+                "<legend> must be the first child element inside <fieldset>.",
+                file_path,
+                first_legend.line,
+                first_legend.column,
+                lines,
+            ))
+    return issues
+
+
+def check_figcaption_empty(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "figcaption" or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) in {"presentation", "none"}:
+            continue
+        if not _has_accessible_name(node):
+            issues.append(_make_issue(
+                "figcaption-empty",
+                "<figcaption> element has no discernible text or accessible name.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_usemap_exists(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    map_names: set[str] = set()
+    all_nodes = root.walk()
+    for node in all_nodes:
+        if node.tag == "map":
+            for attr_key in ("name", "id"):
+                val = (node.attr(attr_key) or "").strip()
+                if val:
+                    map_names.add(val)
+
+    issues: list[Issue] = []
+    for node in all_nodes:
+        if node.tag not in {"img", "object"} or _is_hidden_subtree(node):
+            continue
+        if not node.has_attr("usemap"):
+            continue
+        raw_usemap = (node.attr("usemap") or "").strip()
+        if raw_usemap.lower() == "dynamic":
+            continue
+        if not raw_usemap.startswith("#") or len(raw_usemap) == 1:
+            issues.append(_make_issue(
+                "usemap-exists",
+                f'<{node.tag}> has invalid usemap="{raw_usemap}"; expected "#map-name".',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+            continue
+        target_name = raw_usemap[1:]
+        if target_name not in map_names:
+            issues.append(_make_issue(
+                "usemap-exists",
+                f'<{node.tag} usemap="{raw_usemap}"> references missing <map name="{target_name}">.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
 ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "html-lang": check_html_lang,
     "html-lang-valid": check_html_lang_valid,
@@ -5656,6 +5841,10 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "embed-alt": check_embed_alt,
     "focusable-no-name": check_focusable_no_name,
     "label-multiple-controls": check_label_multiple_controls,
+    "valid-lang": check_valid_lang,
+    "fieldset-legend-first": check_fieldset_legend_first,
+    "figcaption-empty": check_figcaption_empty,
+    "usemap-exists": check_usemap_exists,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,

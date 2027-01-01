@@ -1515,7 +1515,7 @@ class RuleEngineTests(unittest.TestCase):
         from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
 
         self.assertEqual(set(ALL_RULE_CHECKS), set(RULES_REGISTRY))
-        self.assertEqual(len(RULES_REGISTRY), 104)
+        self.assertGreaterEqual(len(RULES_REGISTRY), 104)
 
         bad_html = """<!DOCTYPE html>
         <html lang="en">
@@ -1593,6 +1593,86 @@ class RuleEngineTests(unittest.TestCase):
         </html>"""
         issues = run_rules(parse_html(html_doc), "test.html", html_doc)
         self.assertEqual([(i.rule_id, i.line) for i in issues], [("color-contrast", 15)])
+
+    def test_phase18_wcag_rules_and_inert_semantic_precision(self) -> None:
+        from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
+
+        self.assertEqual(set(ALL_RULE_CHECKS), set(RULES_REGISTRY))
+        self.assertEqual(len(RULES_REGISTRY), 108)
+
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 18 Rules</title></head>
+        <body>
+          <main>
+            <h1>Main Heading</h1>
+            <div role="heading" aria-level="3">Skipped ARIA heading</div>
+            <div role="heading" aria-level="3"></div>
+            <p lang="en_US">Underscore part lang</p>
+            <span lang="french">Invalid word lang</span>
+            <fieldset>
+              <label for="opt-a">Option A</label>
+              <input id="opt-a" type="radio" name="opt">
+              <legend>Options after input</legend>
+            </fieldset>
+            <figure>
+              <img src="chart.png" alt="Quarterly growth">
+              <figcaption></figcaption>
+            </figure>
+            <img src="map.png" alt="World regions" usemap="#missing-map">
+            <img src="map2.png" alt="Solar system" usemap="planets">
+            <img src="spacer.png" alt="   ">
+            <section aria-label="Promo" role="region"><p>Redundant section role</p></section>
+            <table>
+              <tr><th scope="row" role="rowheader">Row</th><td>Value</td></tr>
+            </table>
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("heading-order"), 1)
+        self.assertEqual(found.count("heading-empty"), 1)
+        self.assertEqual(found.count("valid-lang"), 2)
+        self.assertEqual(found.count("fieldset-legend-first"), 1)
+        self.assertEqual(found.count("figcaption-empty"), 1)
+        self.assertEqual(found.count("usemap-exists"), 2)
+        self.assertEqual(found.count("img-alt-placeholder"), 1)
+        self.assertEqual(found.count("no-redundant-role"), 2)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>Phase 18 Pass</title></head>
+        <body>
+          <main>
+            <h1>Main Heading</h1>
+            <div role="heading" aria-level="2">Sequential ARIA heading</div>
+            <p lang="fr-CA">Bonjour</p>
+            <span lang="">Unknown part language</span>
+            <fieldset>
+              <legend>Options first</legend>
+              <label for="opt-b">Option B</label>
+              <input id="opt-b" type="radio" name="opt">
+            </fieldset>
+            <figure>
+              <img src="chart.png" alt="Quarterly growth">
+              <figcaption>Q1-Q4 growth trend</figcaption>
+            </figure>
+            <img src="planets.png" alt="Solar system" usemap="#planets">
+            <map name="planets">
+              <area shape="circle" coords="10,10,5" href="/mars" alt="Mars">
+            </map>
+            <table>
+              <tr><th scope="row" role="columnheader">Overridden row header</th><td>Value</td></tr>
+            </table>
+            <div inert>
+              <a href="/hidden"></a>
+              <input type="text">
+              <div tabindex="0"></div>
+            </div>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
 
 
 if __name__ == "__main__":
