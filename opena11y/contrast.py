@@ -1390,8 +1390,9 @@ def _parse_gradient_color(text: str, current_color: RGBA | None = None) -> RGBA 
             continue
         if idx == 0 and (
             tokens[0].lower() in {"to", "circle", "ellipse", "at", "from", "in"}
+            or any(t.lower() == "at" for t in tokens)
             or tokens[0].lower().startswith(("closest-", "farthest-"))
-            or re.match(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn)$", tokens[0], re.IGNORECASE)
+            or re.match(r"^(?:0|[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:deg|rad|grad|turn))$", tokens[0], re.IGNORECASE)
         ):
             continue
         return None
@@ -2257,8 +2258,7 @@ def parse_font_shorthand(font_value: str) -> tuple[str | None, str | None]:
     size_tok: str | None = None
     weight_tok: str | None = None
     for idx, tok in enumerate(tokens):
-        low = tok.lower()
-        base_tok = tok.split("/", 1)[0].strip() if "/" in tok and not low.startswith(("calc(", "min(", "max(", "clamp(")) else tok
+        base_tok, _ = _split_top_level_slash(tok)
         if _is_font_size_token(base_tok):
             size_tok = base_tok
             for prev in tokens[:idx]:

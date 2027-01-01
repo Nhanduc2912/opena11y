@@ -496,6 +496,27 @@ class ContrastTests(unittest.TestCase):
         self.assertEqual(parse_background_color("url(hero.jpg), #ffffff"), WHITE)
         self.assertIsNone(parse_background_color("linear-gradient(#ffffff, #000000), #111111"))
 
+    def test_font_shorthand_math_line_height_and_positioned_gradients(self) -> None:
+        weight, size = parse_font_shorthand("bold calc(16px + 8px)/1.5 'Inter', sans-serif")
+        self.assertEqual(weight, "bold")
+        self.assertEqual(size, "calc(16px + 8px)")
+        self.assertAlmostEqual(parse_font_size_px(size or "") or 0.0, 24.0, places=2)
+
+        weight_div, size_div = parse_font_shorthand("700 calc(48px / 2)/1.4 sans-serif")
+        self.assertEqual(weight_div, "700")
+        self.assertEqual(size_div, "calc(48px / 2)")
+        self.assertAlmostEqual(parse_font_size_px(size_div or "") or 0.0, 24.0, places=2)
+
+        radial_pos = parse_background_color("radial-gradient(50% 50% at center, #1e293b, #0f172a)")
+        self.assertIsNotNone(radial_pos)
+        assert radial_pos is not None
+        self.assertGreaterEqual(contrast_ratio(WHITE, radial_pos), 12.0)
+
+        zero_deg = parse_background_color("linear-gradient(0, rgba(0, 0, 0, 0.7), rgba(0, 0, 0, 0.7)), #ffffff")
+        self.assertIsNotNone(zero_deg)
+        assert zero_deg is not None
+        self.assertGreaterEqual(contrast_ratio(WHITE, zero_deg), 5.0)
+
 
 if __name__ == "__main__":
     unittest.main()
