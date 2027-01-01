@@ -336,6 +336,30 @@ class ScannerAndFixerTests(unittest.TestCase):
         self.assertIn('<input type="hidden" name="csrf" />', fixed)
         self.assertEqual(scan_path(doc).total_issues, 0)
 
+    def test_fixer_normalizes_valid_lang_and_expanded_redundant_roles(self) -> None:
+        doc = self.root / "valid_lang_and_roles.html"
+        doc.write_text(
+            '<html lang="en"><head><title>Lang and Roles</title></head>'
+            '<body><main>'
+            '<p lang="fr_CA">Bonjour</p>'
+            '<a href="/docs" role="link">Docs</a>'
+            '<img src="team.png" alt="Team photo" role="img">'
+            '<table><tr><th scope="row" role="rowheader">Item</th><td>10</td></tr></table>'
+            '</main></body></html>',
+            encoding="utf-8",
+        )
+        changes = fix_path(doc, apply=True)
+        self.assertEqual(
+            [c.rule_id for c in changes],
+            ["valid-lang", "no-redundant-role", "no-redundant-role", "no-redundant-role"],
+        )
+        fixed = doc.read_text(encoding="utf-8")
+        self.assertIn('<p lang="fr-CA">Bonjour</p>', fixed)
+        self.assertIn('<a href="/docs">Docs</a>', fixed)
+        self.assertIn('<img src="team.png" alt="Team photo">', fixed)
+        self.assertIn('<th scope="row">Item</th>', fixed)
+        self.assertEqual(scan_path(doc).total_issues, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

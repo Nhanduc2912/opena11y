@@ -540,6 +540,44 @@ class TemplateAdapterTests(unittest.TestCase):
         )
         self.assertEqual(scan_file(svelte).issues, [])
 
+    def test_inert_boolean_bindings_across_templates(self) -> None:
+        tsx = self.root / "InertModal.tsx"
+        tsx.write_text(
+            "export function InertModal() {\n"
+            "  return (\n"
+            "    <div>\n"
+            "      <section inert={true}><button type=\"button\"></button></section>\n"
+            "      <section inert={false}><button type=\"button\"></button></section>\n"
+            "    </div>\n"
+            "  );\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tsx_report = scan_file(tsx)
+        self.assertEqual([(i.rule_id, i.line) for i in tsx_report.issues], [("button-name", 5)])
+
+        vue = self.root / "InertModal.vue"
+        vue.write_text(
+            "<template>\n"
+            "  <div>\n"
+            "    <div :inert=\"true\"><a href=\"/x\"></a></div>\n"
+            "    <div :inert=\"false\"><a href=\"/y\"></a></div>\n"
+            "  </div>\n"
+            "</template>\n",
+            encoding="utf-8",
+        )
+        vue_report = scan_file(vue)
+        self.assertEqual([(i.rule_id, i.line) for i in vue_report.issues], [("link-name", 4)])
+
+        svelte = self.root / "InertModal.svelte"
+        svelte.write_text(
+            "<div inert={true}><input type=\"text\" /></div>\n"
+            "<div inert={false}><input type=\"text\" /></div>\n",
+            encoding="utf-8",
+        )
+        svelte_report = scan_file(svelte)
+        self.assertEqual([(i.rule_id, i.line) for i in svelte_report.issues], [("form-label", 2)])
+
 
 if __name__ == "__main__":
     unittest.main()

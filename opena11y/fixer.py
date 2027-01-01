@@ -15,6 +15,7 @@ from opena11y.scanner import collect_html_files
 AUTO_FIXABLE_RULES: frozenset[str] = frozenset({
     "html-lang",
     "html-lang-valid",
+    "valid-lang",
     "meta-viewport-zoom",
     "img-alt",
     "table-headers",
@@ -113,7 +114,14 @@ _REDUNDANT_ROLE_TAG_MAP: dict[str, str] = {
     "h6": "heading",
 }
 _REDUNDANT_ROLE_TAG_RE = re.compile(
-    r"<(" + "|".join(_REDUNDANT_ROLE_TAG_MAP) + r")\b([^>]*?(?<![a-zA-Z0-9_:-])role\s*=\s*(['\"])[^'\"]*\3[^>]*)>",
+    r"<(" + "|".join([*_REDUNDANT_ROLE_TAG_MAP, "a", "img", "th"]) + r")\b([^>]*?(?<![a-zA-Z0-9_:-])role\s*=\s*(['\"])[^'\"]*\3[^>]*)>",
+    re.IGNORECASE | re.DOTALL,
+)
+_HREF_ATTR_RE = re.compile(r"(?<![a-zA-Z0-9_:-])href\s*=", re.IGNORECASE)
+_NON_EMPTY_ALT_ATTR_RE = re.compile(r"(?<![a-zA-Z0-9_:-])alt\s*=\s*(['\"])(.*?)\1", re.IGNORECASE | re.DOTALL)
+_TH_SCOPE_ATTR_RE = re.compile(r"(?<![a-zA-Z0-9_:-])scope\s*=\s*(['\"])\s*([a-zA-Z]+)\s*\1", re.IGNORECASE)
+_ELEM_LANG_TAG_RE = re.compile(
+    r"<([a-zA-Z][a-zA-Z0-9:-]*)\b([^>]*?(?<![a-zA-Z0-9_:-])lang\s*=\s*(['\"])[^'\"]*?_[^'\"]*?\3[^>]*)>",
     re.IGNORECASE | re.DOTALL,
 )
 _ROLE_ATTR_REMOVE_RE = re.compile(
@@ -214,6 +222,34 @@ def fix_html_text(
         return match.group(0)
 
     updated = _HTML_TAG_RE.sub(_fix_html_lang, updated, count=1)
+
+    def _fix_elem_valid_lang(match: re.Match[str]) -> str:
+        tag_name = match.group(1)
+        tag_low = tag_name.lower()
+        if tag_low in {"html", "script", "style"}:
+            return match.group(0)
+        attrs = match.group(2)
+        lang_m = _LANG_ATTR_RE.search(attrs)
+        if not lang_m:
+            return match.group(0)
+        raw_lang = lang_m.group(2).strip()
+        if "_" not in raw_lang:
+            return match.group(0)
+        normalized = raw_lang.replace("_", "-")
+        if not _BCP47_TAG_RE.match(normalized):
+            return match.group(0)
+        line = updated[: match.start()].count("\n") + 1
+        changes.append(FixChange(
+            file_path=file_path,
+            rule_id="valid-lang",
+            line=line,
+            description=f'Normalized lang="{raw_lang}" to BCP 47 tag "{normalized}" on <{tag_low}>.',
+        ))
+        new_attrs = attrs[: lang_m.start(2)] + normalized + attrs[lang_m.end(2) :]
+        return f"<{tag_name}{new_attrs}>"
+
+    if "valid-lang" not in disabled:
+        updated = _ELEM_LANG_TAG_RE.sub(_fix_elem_valid_lang, updated)
 
     def _fix_viewport(match: re.Match[str]) -> str:
         attrs = match.group(1)
@@ -406,12 +442,26 @@ def fix_html_text(
     if "aria-deprecated-role" not in disabled:
         updated = _DEPRECATED_ROLE_ATTR_RE.sub(_fix_deprecated_role, updated)
 
+    def _expected_redundant_role(tag_lower: str, attrs: str) -> str | None:
+        if tag_lower in _REDUNDANT_ROLE_TAG_MAP:
+            return _REDUNDANT_ROLE_TAG_MAP[tag_lower]
+        if tag_lower == "a":
+            return "link" if _HREF_ATTR_RE.search(attrs) else None
+        if tag_lower == "img":
+            alt_m = _NON_EMPTY_ALT_ATTR_RE.search(attrs)
+            return "img" if (alt_m and alt_m.group(2).strip()) else None
+        if tag_lower == "th":
+            scope_m = _TH_SCOPE_ATTR_RE.search(attrs)
+            scope = scope_m.group(2).lower() if scope_m else ""
+            return "rowheader" if scope in {"row", "rowgroup"} else "columnheader"
+        return None
+
     def _fix_redundant_role(match: re.Match[str]) -> str:
         tag_name = match.group(1)
         attrs = match.group(2)
-        expected_role = _REDUNDANT_ROLE_TAG_MAP[tag_name.lower()]
+        expected_role = _expected_redundant_role(tag_name.lower(), attrs)
         role_m = _ROLE_ATTR_REMOVE_RE.search(attrs)
-        if not role_m or role_m.group(2).lower() != expected_role:
+        if not expected_role or not role_m or role_m.group(2).lower() != expected_role:
             return match.group(0)
         line = updated[: match.start()].count("\n") + 1
         changes.append(FixChange(

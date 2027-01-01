@@ -37,6 +37,7 @@ _JSX_ATTR_MAP = {
     "autofocus": "autofocus",
     "muted": "muted",
     "disabled": "disabled",
+    "inert": "inert",
     "contenteditable": "contenteditable",
     "frameborder": "frameborder",
     "datetime": "datetime",
@@ -69,7 +70,7 @@ _ASTRO_SCRIPT_RE = re.compile(r"<script(?:\s[^>]*)?>.*?</script\s*>", re.IGNOREC
 _SVELTE_SHORTHAND_ATTRS = frozenset({
     "alt", "title", "id", "for", "href", "src", "role", "autocomplete", "type",
     "tabindex", "accesskey", "headers", "lang", "dir", "value", "disabled",
-    "hidden", "muted", "autoplay", "autofocus", "readonly",
+    "hidden", "inert", "muted", "autoplay", "autofocus", "readonly",
 })
 
 _HTML_TAG_NAMES = frozenset({
@@ -160,7 +161,7 @@ def _extract_vue_template(source: str) -> str:
             if css_decl:
                 return f'style="{css_decl}"{newlines}'
             return newlines
-        if attr_name in {"muted", "autoplay", "autofocus", "hidden", "disabled", "readonly", "ismap"}:
+        if attr_name in {"muted", "autoplay", "autofocus", "hidden", "disabled", "readonly", "ismap", "inert"}:
             if val in ("true", "'true'", '"true"'):
                 return f"{attr_name}{_preserve_newlines(match.group(0))}"
             return _preserve_newlines(match.group(0))
@@ -360,7 +361,7 @@ def _normalize_jsx_attrs(raw_attrs: str) -> str:
                     out.append(f'style="{css_decl}"{newlines}')
                 else:
                     out.append(newlines)
-            elif mapped_name.lower() in {"muted", "autoplay", "autofocus", "hidden", "disabled", "readonly"} and expr_strip in ("true", "false"):
+            elif mapped_name.lower() in {"muted", "autoplay", "autofocus", "hidden", "disabled", "readonly", "inert"} and expr_strip in ("true", "false"):
                 if expr_strip == "true":
                     out.append(f"{mapped_name.lower()}{newlines}")
                 else:
@@ -400,7 +401,7 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
             stripped = expr.strip()
             newlines = _preserve_newlines(expr)
             if stripped in _SVELTE_SHORTHAND_ATTRS:
-                if stripped in {"disabled", "hidden", "muted", "autoplay", "autofocus", "readonly"}:
+                if stripped in {"disabled", "hidden", "muted", "autoplay", "autofocus", "readonly", "inert"}:
                     out.append(f"{stripped}{newlines}")
                 else:
                     out.append(f'{stripped}="dynamic"{newlines}')
@@ -519,7 +520,7 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
                 out.append(f'{attr_name}="{literal}"{newlines}')
             elif lower_name == "tabindex" and expr_strip.lstrip("-").isdigit():
                 out.append(f'tabindex="{expr_strip}"{newlines}')
-            elif lower_name in {"muted", "autoplay", "autofocus", "hidden", "disabled", "readonly", "ismap"} and expr_strip in ("true", "false"):
+            elif lower_name in {"muted", "autoplay", "autofocus", "hidden", "disabled", "readonly", "ismap", "inert"} and expr_strip in ("true", "false"):
                 if expr_strip == "true":
                     out.append(f"{lower_name}{newlines}")
                 else:
