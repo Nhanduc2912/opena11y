@@ -45,6 +45,7 @@ _WCAG_ANCHOR_MAP: dict[str, str] = {
     "2.5.3": "label-in-name",
     "2.5.8": "target-size-minimum",
     "3.1.1": "language-of-page",
+    "3.1.2": "language-of-parts",
     "3.2.1": "on-focus",
     "3.3.1": "error-identification",
     "3.3.2": "labels-or-instructions",

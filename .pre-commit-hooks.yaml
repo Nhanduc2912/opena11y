@@ -3,4 +3,4 @@
   description: Run zero-dependency WCAG 2.1/2.2 accessibility checks on HTML and template files.
   entry: opena11y scan --fail-on serious
   language: python
-  types_or: [html, jsx, tsx, vue]
+  types_or: [html, jsx, tsx, vue, svelte, astro]

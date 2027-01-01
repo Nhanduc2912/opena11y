@@ -103,3 +103,9 @@
 - [x] Bottom-to-top alpha compositing across multi-layer CSS `background` stacks (scrim gradients over solid/gradient bases), cascade-ordered `font` shorthand/longhand resolution, and WCAG 1.4.3 disabled control contrast exemption
 - [x] Vue `:value`/`:dir` and Svelte `{value}`/`{dir}` binding preservation, plus safe `aria-unsupported-elements` auto-fix
 - [x] Criterion-specific W3C WCAG 2.2 QuickRef links directly inside self-contained HTML reports
+
+## Phase 18: 108 WCAG/ARIA Rules, Inert & Semantic Precision, Gradient/Font Fixes & Safe Auto-Fixes (Complete)
+- [x] 4 new WCAG 2.1/2.2 rules (108 total): `valid-lang` (WCAG 3.1.2), `fieldset-legend-first`, `figcaption-empty`, and `usemap-exists`, plus `inert` subtree awareness, `<th scope="row">` / `<section>` / `<form>` implicit ARIA role fidelity, `role="heading"` checks in `heading-order`/`heading-empty`, and whitespace-only `alt` detection
+- [x] Top-level `/` font shorthand splitting for `calc()`/`min()`/`max()`/`clamp()` sizes with line-heights, plus positioned `radial-gradient()` and unitless `0` angle gradient contrast support
+- [x] Boolean `inert` attribute normalization across JSX/TSX, Vue, and Svelte templates, plus safe auto-fixes for `valid-lang` and expanded `no-redundant-role` (`<a>`, `<img>`, `<th>`)
+- [x] WCAG 3.1.2 QuickRef anchor (`#language-of-parts`) coverage across SARIF/HTML reports and `svelte`/`astro` support in `.pre-commit-hooks.yaml`

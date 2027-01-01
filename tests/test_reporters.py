@@ -268,6 +268,18 @@ class ReporterTests(unittest.TestCase):
             parsed_rows = list(csv.DictReader(io.StringIO(csv_out.read_text(encoding="utf-8"))))
             self.assertEqual(len(parsed_rows), 10)
 
+    def test_all_registered_wcag_criteria_have_quickref_anchors(self) -> None:
+        from opena11y.reporters import _wcag_help_uri
+        from opena11y.rules import RULES_REGISTRY
+
+        for rule in RULES_REGISTRY.values():
+            uri = _wcag_help_uri(rule.wcag)
+            self.assertIn("#", uri, f"Missing WCAG QuickRef anchor for {rule.rule_id} ({rule.wcag})")
+        self.assertEqual(
+            _wcag_help_uri("3.1.2 (Level AA)"),
+            "https://www.w3.org/WAI/WCAG22/quickref/#language-of-parts",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
