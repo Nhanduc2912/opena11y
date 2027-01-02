@@ -1789,6 +1789,53 @@ class RuleEngineTests(unittest.TestCase):
         </html>"""
         self.assertEqual(self._rule_ids(good_html), [])
 
+    def test_background_image_gradient_compositing_in_rules(self) -> None:
+        html_doc = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Background Image Gradients</title>
+          <style>
+            .scrim-ok {
+              color: #ffffff;
+              background-color: #ffffff;
+              background-image: linear-gradient(rgba(0, 0, 0, 0.7), rgba(0, 0, 0, 0.7));
+            }
+            .scrim-reversed-ok {
+              color: #ffffff;
+              background-image: linear-gradient(rgba(0, 0, 0, 0.7), rgba(0, 0, 0, 0.7));
+              background-color: #ffffff;
+            }
+            .grad-bad {
+              color: #9ca3af;
+              background-image: linear-gradient(#e5e7eb, #f3f4f6);
+            }
+            .shorthand-reset-bad {
+              color: #ffffff;
+              background-image: linear-gradient(#111827, #1f2937);
+              background: #ffffff;
+            }
+            .btn-grad {
+              background-image: linear-gradient(#0f172a, #1e293b);
+              color: #ffffff;
+            }
+            .btn-grad:focus-visible {
+              outline: 2px solid #38bdf8;
+            }
+          </style>
+        </head>
+        <body>
+          <main>
+            <p class="scrim-ok">White over dark scrim passes</p>
+            <p class="scrim-reversed-ok">Reversed declaration order also passes</p>
+            <p class="grad-bad">Light gray on light gradient fails</p>
+            <p class="shorthand-reset-bad">Shorthand background resets gradient to white</p>
+            <button type="button" class="btn-grad">Action</button>
+          </main>
+        </body>
+        </html>"""
+        issues = run_rules(parse_html(html_doc), "test.html", html_doc)
+        self.assertEqual([(i.rule_id, i.line) for i in issues], [("color-contrast", 38), ("color-contrast", 39)])
+
 
 if __name__ == "__main__":
     unittest.main()

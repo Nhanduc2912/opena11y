@@ -2540,6 +2540,66 @@ def _walk_nodes_with_decls(
     ]
 
 
+def _resolve_bg_from_decls(
+    decls: dict[str, str],
+    inherited_bg: RGBA,
+    current_color: RGBA,
+) -> tuple[RGBA, bool]:
+    """Resolve effective background RGBA across background-color, background-image, and background shorthand."""
+    bg_color: RGBA | None = None
+    bg_image: RGBA | None = None
+    explicit = False
+
+    for prop, val in decls.items():
+        if prop not in {"background-color", "background-image", "background"}:
+            continue
+        b_clean = _clean_css_val(val)
+        if prop == "background-image":
+            if b_clean in {"none", "initial", "unset", "inherit"}:
+                bg_image = None
+            else:
+                parsed_img = parse_background_color(val, current_color=current_color)
+                if parsed_img is not None and parsed_img.a > 0.0:
+                    bg_image = parsed_img
+                    explicit = True
+            continue
+        if b_clean == "inherit":
+            bg_color = inherited_bg
+            if prop == "background":
+                bg_image = None
+            explicit = True
+            continue
+        if prop == "background" and b_clean in {"none", "transparent"}:
+            bg_color = None
+            bg_image = None
+            continue
+        parsed_bg = (
+            parse_color(val, current_color=current_color)
+            if prop == "background-color"
+            else parse_background_color(val, current_color=current_color)
+        )
+        if parsed_bg is None:
+            if prop == "background":
+                bg_image = None
+            continue
+        if parsed_bg.a <= 0.0:
+            bg_color = None
+            if prop == "background":
+                bg_image = None
+        else:
+            bg_color = parsed_bg
+            if prop == "background":
+                bg_image = None
+            explicit = True
+
+    bg = inherited_bg
+    if bg_color is not None and bg_color.a > 0.0:
+        bg = composite_over(bg_color, bg) if bg_color.a < 1.0 else bg_color
+    if bg_image is not None and bg_image.a > 0.0:
+        bg = composite_over(bg_image, bg) if bg_image.a < 1.0 else bg_image
+    return bg, explicit
+
+
 def _resolve_node_fg_bg(
     decls: dict[str, str],
     inherited_fg: RGBA,
@@ -2548,7 +2608,6 @@ def _resolve_node_fg_bg(
 ) -> tuple[RGBA, RGBA, bool]:
     """Resolve effective foreground and background RGBA colors for a node in CSS cascade order."""
     fg = inherited_fg
-    bg = inherited_bg
     explicit = has_explicit_color
 
     if "color" in decls:
@@ -2565,31 +2624,8 @@ def _resolve_node_fg_bg(
                 fg = parsed_fg
                 explicit = True
 
-    for prop, val in decls.items():
-        if prop not in {"background-color", "background"}:
-            continue
-        b_clean = _clean_css_val(val)
-        if b_clean == "inherit":
-            bg = inherited_bg
-            explicit = True
-            continue
-        if prop == "background" and b_clean in {"none", "transparent"}:
-            bg = inherited_bg
-            continue
-        parsed_bg = (
-            parse_color(val, current_color=fg)
-            if prop == "background-color"
-            else parse_background_color(val, current_color=fg)
-        )
-        if parsed_bg is None:
-            continue
-        if parsed_bg.a <= 0.0:
-            bg = inherited_bg
-        else:
-            bg = composite_over(parsed_bg, inherited_bg) if parsed_bg.a < 1.0 else parsed_bg
-            explicit = True
-
-    return fg, bg, explicit
+    bg, bg_explicit = _resolve_bg_from_decls(decls, inherited_bg, fg)
+    return fg, bg, (explicit or bg_explicit)
 
 
 def check_color_contrast(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
@@ -2892,20 +2928,15 @@ def _selector_base_bg(
     variables: dict[str, str],
 ) -> RGBA:
     base = sel.split(":", 1)[0].strip()
+    sel_fg = _selector_base_fg(sel, merged_rules, variables)
     for candidate in (base, "body", ":root"):
         raw_decls = merged_rules.get(candidate)
         if not raw_decls:
             continue
         decls = resolve_declarations_vars(raw_decls, variables)
-        for prop in ("background-color", "background"):
-            if prop in decls:
-                parsed = (
-                    parse_color(decls[prop])
-                    if prop == "background-color"
-                    else parse_background_color(decls[prop])
-                )
-                if parsed is not None and parsed.a > 0.0:
-                    return composite_over(parsed, WHITE) if parsed.a < 1.0 else parsed
+        bg, explicit = _resolve_bg_from_decls(decls, WHITE, sel_fg)
+        if explicit:
+            return bg
     return WHITE
 
 
