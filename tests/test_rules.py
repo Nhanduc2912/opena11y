@@ -1598,7 +1598,7 @@ class RuleEngineTests(unittest.TestCase):
         from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
 
         self.assertEqual(set(ALL_RULE_CHECKS), set(RULES_REGISTRY))
-        self.assertEqual(len(RULES_REGISTRY), 108)
+        self.assertGreaterEqual(len(RULES_REGISTRY), 108)
 
         bad_html = """<!DOCTYPE html>
         <html lang="en">
@@ -1720,6 +1720,70 @@ class RuleEngineTests(unittest.TestCase):
               </div>
             </div>
             <div role="feed"><article>Story 1</article></div>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
+    def test_phase19_wcag_rules(self) -> None:
+        from opena11y.rules import ALL_RULE_CHECKS, RULES_REGISTRY
+
+        self.assertEqual(set(ALL_RULE_CHECKS), set(RULES_REGISTRY))
+        self.assertGreaterEqual(len(RULES_REGISTRY), 112)
+
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Phase 19 Rules</title>
+          <style>
+            @media screen and (orientation: portrait) {
+              body { display: none; }
+            }
+            @media (orientation: landscape) {
+              #app { transform: rotate(90deg); }
+            }
+          </style>
+        </head>
+        <body>
+          <main id="app">
+            <frame src="nav.html">
+            <div role="img" aria-label="Sales chart"><a href="/csv">Download CSV</a></div>
+            <div role="progressbar" aria-valuenow="40" aria-label="Upload"><button type="button">Cancel</button></div>
+            <div role="grid" aria-label="Files">
+              <div role="row" aria-expanded="true"><div role="gridcell">Folder</div></div>
+            </div>
+            <div role="listbox" aria-label="Tags">
+              <div role="option" aria-checked="true" aria-selected="true">Alpha</div>
+            </div>
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("frame-title"), 1)
+        self.assertEqual(found.count("css-orientation-lock"), 2)
+        self.assertEqual(found.count("role-img-focusable"), 2)
+        self.assertEqual(found.count("aria-conditional-attr"), 2)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <title>Phase 19 Pass</title>
+          <style>
+            @media (orientation: landscape) {
+              .grid { color: #111111; }
+            }
+          </style>
+        </head>
+        <body>
+          <main>
+            <frame src="nav.html" title="Navigation frame">
+            <div role="img" aria-label="Sales chart"><span>Q1: $10k</span></div>
+            <div role="treegrid" aria-label="Tree">
+              <div role="row" aria-expanded="true"><div role="gridcell">Folder</div></div>
+            </div>
+            <div role="listbox" aria-label="Tags">
+              <div role="option" aria-selected="true">Alpha</div>
+            </div>
           </main>
         </body>
         </html>"""

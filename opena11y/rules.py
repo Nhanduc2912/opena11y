@@ -16,6 +16,7 @@ from opena11y.contrast import (
     contrast_ratio,
     expand_css_imports,
     extract_css_variables,
+    find_orientation_lock_rules,
     is_bold_weight,
     is_important_value,
     is_large_text,
@@ -1024,6 +1025,38 @@ RULES_REGISTRY: dict[str, RuleInfo] = {
         severity=Severity.SERIOUS,
         description="An <img> or <object> with usemap pointing to a missing or malformed map name leaves interactive image-map regions unreachable.",
         suggestion="Set usemap=\"#map-name\" to match an existing <map name=\"map-name\"> element with <area> links.",
+    ),
+    "frame-title": RuleInfo(
+        rule_id="frame-title",
+        title="<frame> elements must have an accessible title",
+        wcag="4.1.2 / 2.4.1 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Screen readers rely on the <frame> title attribute to identify and navigate between frame regions.",
+        suggestion="Add a concise, descriptive title=\"...\" (or aria-label) to each <frame> element.",
+    ),
+    "css-orientation-lock": RuleInfo(
+        rule_id="css-orientation-lock",
+        title="CSS must not lock content to a single screen orientation",
+        wcag="1.3.4 (Level AA)",
+        severity=Severity.SERIOUS,
+        description="Hiding or rotating page content inside @media (orientation: ...) queries blocks users whose devices are mounted in portrait or landscape.",
+        suggestion="Remove orientation-locking display: none or 90deg transform rules and use responsive layout instead.",
+    ),
+    "role-img-focusable": RuleInfo(
+        rule_id="role-img-focusable",
+        title="Presentational-children ARIA roles must not contain focusable descendants",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Roles with presentational children (img, progressbar, meter) hide descendant semantics from screen readers, trapping keyboard focus.",
+        suggestion="Move links, buttons, and focusable controls outside role=\"img\", role=\"progressbar\", or role=\"meter\" containers.",
+    ),
+    "aria-conditional-attr": RuleInfo(
+        rule_id="aria-conditional-attr",
+        title="ARIA attributes must satisfy role-specific conditional constraints",
+        wcag="4.1.2 (Level A)",
+        severity=Severity.SERIOUS,
+        description="Using ARIA attributes in disallowed combinations or contexts (such as aria-expanded on non-treegrid rows or aria-checked with aria-selected on options) confuses assistive tech.",
+        suggestion="Follow WAI-ARIA 1.2 conditional attribute rules (use treegrid for expandable rows, and use aria-selected without aria-checked on option).",
     ),
 }
 
@@ -5582,6 +5615,15 @@ _NATIVE_NAMED_TAGS: frozenset[str] = frozenset({
 })
 
 
+def _find_focusable_descendant(node: HtmlNode) -> HtmlNode | None:
+    for desc in node.walk():
+        if desc is node or _is_hidden_subtree(desc):
+            continue
+        if _is_keyboard_focusable(desc):
+            return desc
+    return None
+
+
 def check_aria_text(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     issues: list[Issue] = []
     for node in root.walk():
@@ -5589,19 +5631,134 @@ def check_aria_text(root: HtmlNode, file_path: str, lines: list[str]) -> list[Is
             continue
         if _primary_role(node) != "text":
             continue
-        for desc in node.walk():
-            if desc is node or _is_hidden_subtree(desc):
-                continue
-            if _is_keyboard_focusable(desc):
+        desc = _find_focusable_descendant(node)
+        if desc is not None:
+            issues.append(_make_issue(
+                "aria-text",
+                f'<{node.tag} role="text"> contains focusable <{desc.tag}> descendant.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+_PRESENTATIONAL_CHILDREN_ROLES: frozenset[str] = frozenset({"img", "progressbar", "meter"})
+
+
+def check_role_img_focusable(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        role = _primary_role(node)
+        if role not in _PRESENTATIONAL_CHILDREN_ROLES:
+            continue
+        desc = _find_focusable_descendant(node)
+        if desc is not None:
+            issues.append(_make_issue(
+                "role-img-focusable",
+                f'<{node.tag} role="{role}"> has presentational children and must not contain focusable <{desc.tag}>.',
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_frame_title(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag != "frame" or _is_hidden_subtree(node):
+            continue
+        if _primary_role(node) in {"presentation", "none"}:
+            continue
+        has_name = bool(
+            (node.attr("title") or "").strip()
+            or (node.attr("aria-label") or "").strip()
+            or (node.attr("aria-labelledby") or "").strip()
+        )
+        if not has_name:
+            issues.append(_make_issue(
+                "frame-title",
+                "<frame> element is missing a non-empty title attribute.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_css_orientation_lock(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    base_dir = Path(file_path).parent if file_path else None
+    visited: set[Path] = set()
+    for node in root.walk():
+        css_text = ""
+        if node.tag == "style":
+            css_text = " ".join(node.text_parts)
+            if base_dir is not None:
+                css_text = expand_css_imports(css_text, base_dir, visited=visited)
+        elif node.tag == "link" and base_dir is not None:
+            rel_tokens = (node.attr("rel") or "").strip().lower().split()
+            href = (node.attr("href") or "").strip()
+            if "stylesheet" in rel_tokens and href:
+                css_text = load_stylesheet_file(href, base_dir, visited=visited)
+        if not css_text:
+            continue
+        for sel, reason in find_orientation_lock_rules(css_text):
+            issues.append(_make_issue(
+                "css-orientation-lock",
+                f"CSS @media orientation rule on '{sel}' locks orientation via {reason}.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+    return issues
+
+
+def check_aria_conditional_attr(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
+    issues: list[Issue] = []
+    for node in root.walk():
+        if node.tag.startswith("#") or _is_hidden_subtree(node):
+            continue
+        eff_role = _effective_aria_role(node)
+        if eff_role == "row" and node.has_attr("aria-expanded"):
+            raw_exp = (node.attr("aria-expanded") or "").strip().lower()
+            if raw_exp != "dynamic":
+                anc = node.parent
+                in_treegrid = False
+                while anc is not None and not anc.tag.startswith("#"):
+                    anc_role = _effective_aria_role(anc)
+                    if anc_role in {"table", "grid", "treegrid"}:
+                        in_treegrid = anc_role == "treegrid"
+                        break
+                    anc = anc.parent
+                if not in_treegrid:
+                    issues.append(_make_issue(
+                        "aria-conditional-attr",
+                        f'<{node.tag}> with role="row" uses aria-expanded outside a role="treegrid" container.',
+                        file_path,
+                        node.line,
+                        node.column,
+                        lines,
+                    ))
+        if eff_role == "option" and node.has_attr("aria-checked") and node.has_attr("aria-selected"):
+            raw_chk = (node.attr("aria-checked") or "").strip().lower()
+            raw_sel = (node.attr("aria-selected") or "").strip().lower()
+            if "dynamic" not in {raw_chk, raw_sel}:
                 issues.append(_make_issue(
-                    "aria-text",
-                    f'<{node.tag} role="text"> contains focusable <{desc.tag}> descendant.',
+                    "aria-conditional-attr",
+                    f'<{node.tag}> with role="option" must not combine aria-checked and aria-selected.',
                     file_path,
                     node.line,
                     node.column,
                     lines,
                 ))
-                break
     return issues
 
 
@@ -5903,6 +6060,10 @@ ALL_RULE_CHECKS: dict[str, RuleFunc] = {
     "fieldset-legend-first": check_fieldset_legend_first,
     "figcaption-empty": check_figcaption_empty,
     "usemap-exists": check_usemap_exists,
+    "frame-title": check_frame_title,
+    "css-orientation-lock": check_css_orientation_lock,
+    "role-img-focusable": check_role_img_focusable,
+    "aria-conditional-attr": check_aria_conditional_attr,
     "skip-link": check_skip_link,
     "tabindex-positive": check_tabindex_positive,
     "color-contrast": check_color_contrast,

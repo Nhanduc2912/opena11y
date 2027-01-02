@@ -26,6 +26,7 @@ _WCAG_ANCHOR_MAP: dict[str, str] = {
     "1.2.2": "captions-prerecorded",
     "1.3.1": "info-and-relationships",
     "1.3.2": "meaningful-sequence",
+    "1.3.4": "orientation",
     "1.3.5": "identify-input-purpose",
     "1.4.1": "use-of-color",
     "1.4.2": "audio-control",

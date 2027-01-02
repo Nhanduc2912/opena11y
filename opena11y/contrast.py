@@ -1968,6 +1968,66 @@ def parse_stylesheet_rules(css_text: str) -> dict[str, dict[str, str]]:
     return rules
 
 
+_ORIENTATION_MEDIA_RE = re.compile(r"\(\s*orientation\s*:\s*(portrait|landscape)\s*\)", re.IGNORECASE)
+_ROTATE_90_RE = re.compile(
+    r"rotate\(\s*[+-]?(?:90deg|270deg|0\.25turn|0\.75turn|100grad|300grad)\s*\)",
+    re.IGNORECASE,
+)
+_PAGE_LOCK_SELECTORS: frozenset[str] = frozenset({
+    "html", "body", "main", "#app", "#root", '[role="main"]', "[role='main']",
+})
+
+
+def find_orientation_lock_rules(css_text: str) -> list[tuple[str, str]]:
+    """Return (selector, reason) pairs for @media orientation rules that lock screen orientation."""
+    findings: list[tuple[str, str]] = []
+    cleaned = _STYLE_COMMENT_RE.sub("", css_text)
+
+    def _inspect_orientation_body(text: str, parent_sel: str | None = None) -> None:
+        for prelude, body in _iter_css_blocks(text):
+            p_low = prelude.lower()
+            if p_low.startswith("@"):
+                if not _should_skip_at_rule(p_low):
+                    _inspect_orientation_body(body, parent_sel=parent_sel)
+                continue
+            decl_text, nested_blocks = _split_rule_body(body)
+            decls = parse_declarations(decl_text)
+            for sel in _split_top_level_selectors(prelude):
+                resolved = _resolve_nested_selector(parent_sel, sel) if parent_sel else sel
+                sel_norm = _normalize_selector(resolved)
+                if not sel_norm:
+                    continue
+                if sel_norm in _PAGE_LOCK_SELECTORS:
+                    disp = strip_important(decls.get("display", "")).lower()
+                    vis = strip_important(decls.get("visibility", "")).lower()
+                    trans = strip_important(decls.get("transform", "")).lower()
+                    if disp == "none":
+                        findings.append((sel_norm, "display: none"))
+                    elif vis in {"hidden", "collapse"}:
+                        findings.append((sel_norm, f"visibility: {vis}"))
+                    elif trans and _ROTATE_90_RE.search(trans):
+                        findings.append((sel_norm, f"transform: {trans}"))
+                for n_pre, n_body in nested_blocks:
+                    _inspect_orientation_body(f"{n_pre} {{{n_body}}}", parent_sel=sel_norm)
+
+    def _scan_blocks(text: str) -> None:
+        for prelude, body in _iter_css_blocks(text):
+            p_low = prelude.lower()
+            if p_low.startswith("@media") and _ORIENTATION_MEDIA_RE.search(p_low):
+                _inspect_orientation_body(body)
+            elif p_low.startswith("@"):
+                if not _should_skip_at_rule(p_low):
+                    _scan_blocks(body)
+            else:
+                _, nested_blocks = _split_rule_body(body)
+                for n_pre, n_body in nested_blocks:
+                    if n_pre.lower().startswith("@media") and _ORIENTATION_MEDIA_RE.search(n_pre):
+                        _inspect_orientation_body(n_body)
+
+    _scan_blocks(cleaned)
+    return findings
+
+
 def parse_opacity(value: str) -> float | None:
     """Parse a CSS opacity value (number or percentage) clamped to [0.0, 1.0]."""
     cleaned = _IMPORTANT_RE.sub("", value.strip()).strip().lower()
