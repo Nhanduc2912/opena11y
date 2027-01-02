@@ -1674,6 +1674,57 @@ class RuleEngineTests(unittest.TestCase):
         </html>"""
         self.assertEqual(self._rule_ids(good_html), [])
 
+    def test_accessible_text_skips_aria_hidden_and_aria12_validation(self) -> None:
+        bad_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>ARIA 1.2 &amp; Hidden Name</title></head>
+        <body>
+          <main>
+            <button type="button"><span aria-hidden="true">×</span></button>
+            <a href="/next"><svg aria-hidden="true"><title>Arrow</title></svg></a>
+            <h2><span hidden>Invisible</span></h2>
+            <div role="separator" tabindex="0"></div>
+            <div role="button" aria-readonly="true">Readonly button</div>
+            <p aria-activedescendant="opt1">Paragraph</p>
+            <div id="opt1">Option 1</div>
+            <div role="grid"><div role="row"><span>Not a cell</span></div></div>
+            <div role="rowgroup"><div>Not a row</div></div>
+            <div role="feed"><div>Not an article</div></div>
+          </main>
+        </body>
+        </html>"""
+        found = self._rule_ids(bad_html)
+        self.assertEqual(found.count("button-name"), 1)
+        self.assertEqual(found.count("link-name"), 1)
+        self.assertEqual(found.count("heading-empty"), 1)
+        self.assertEqual(found.count("aria-required-attr"), 1)
+        self.assertEqual(found.count("aria-allowed-attr"), 2)
+        self.assertEqual(found.count("aria-required-parent"), 1)
+        self.assertEqual(found.count("aria-required-children"), 3)
+
+        good_html = """<!DOCTYPE html>
+        <html lang="en">
+        <head><title>ARIA 1.2 Pass</title></head>
+        <body>
+          <main>
+            <button type="button" aria-label="Close"><span aria-hidden="true">×</span> Close</button>
+            <div role="separator" tabindex="0" aria-valuenow="50" aria-label="Pane divider"></div>
+            <div role="separator"></div>
+            <input type="text" aria-label="Code" aria-readonly="true">
+            <div role="listbox" aria-label="Choices" aria-activedescendant="c1" tabindex="0">
+              <div id="c1" role="option" aria-selected="true">Choice 1</div>
+            </div>
+            <div role="grid">
+              <div role="rowgroup">
+                <div role="row"><div role="gridcell" aria-colindextext="Column A">Value</div></div>
+              </div>
+            </div>
+            <div role="feed"><article>Story 1</article></div>
+          </main>
+        </body>
+        </html>"""
+        self.assertEqual(self._rule_ids(good_html), [])
+
 
 if __name__ == "__main__":
     unittest.main()

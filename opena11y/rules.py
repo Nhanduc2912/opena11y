@@ -1194,18 +1194,47 @@ def check_heading_order(root: HtmlNode, file_path: str, lines: list[str]) -> lis
     return issues
 
 
+def _accessible_text(node: HtmlNode, *, respect_aria_hidden: bool = True) -> str:
+    """Return text within node excluding non-rendered and hidden subtrees."""
+    if respect_aria_hidden and _is_hidden_node(node):
+        return ""
+    if not respect_aria_hidden and (node.has_attr("hidden") or node.has_attr("inert")):
+        return ""
+    if node.tag in {"script", "style", "template", "noscript"}:
+        return ""
+    parts = list(node.text_parts)
+    for child in node.children:
+        child_text = _accessible_text(child, respect_aria_hidden=respect_aria_hidden)
+        if child_text:
+            parts.append(child_text)
+    return " ".join(" ".join(parts).split())
+
+
+def _iter_visible_descendants(node: HtmlNode) -> list[HtmlNode]:
+    """Return descendants excluding aria-hidden/hidden/inert/non-rendered subtrees."""
+    out: list[HtmlNode] = []
+    stack = list(reversed(node.children))
+    while stack:
+        curr = stack.pop()
+        if _is_hidden_node(curr) or curr.tag in {"script", "style", "template", "noscript"}:
+            continue
+        out.append(curr)
+        stack.extend(reversed(curr.children))
+    return out
+
+
 def _has_accessible_name(node: HtmlNode) -> bool:
     if (node.attr("aria-label") or "").strip() or (node.attr("aria-labelledby") or "").strip() or (node.attr("title") or "").strip():
         return True
-    if node.full_text():
+    if _accessible_text(node, respect_aria_hidden=True):
         return True
-    for child in node.walk():
-        if child.tag == "img" and (child.attr("alt") or "").strip():
+    for child in _iter_visible_descendants(node):
+        if child.tag == "img" and _primary_role(child) not in {"presentation", "none"} and (child.attr("alt") or "").strip():
             return True
-        if child.tag == "svg" and (
+        if child.tag == "svg" and _primary_role(child) not in {"presentation", "none"} and (
             (child.attr("aria-label") or "").strip()
             or (child.attr("aria-labelledby") or "").strip()
-            or any(c.tag == "title" and c.full_text() for c in child.children)
+            or any(c.tag == "title" and _accessible_text(c) for c in child.children)
         ):
             return True
     return False
@@ -1580,6 +1609,16 @@ def check_aria_required_attr(root: HtmlNode, file_path: str, lines: list[str]) -
         if not raw_role:
             continue
         primary_role = raw_role.split()[0]
+        if primary_role == "separator" and _is_keyboard_focusable(node) and not (node.attr("aria-valuenow") or "").strip():
+            issues.append(_make_issue(
+                "aria-required-attr",
+                f"Element <{node.tag}> with focusable role='separator' is missing required attribute(s): aria-valuenow.",
+                file_path,
+                node.line,
+                node.column,
+                lines,
+            ))
+            continue
         required = ROLE_REQUIRED_ARIA.get(primary_role)
         if not required:
             continue
@@ -3227,7 +3266,7 @@ def check_label_content_name_mismatch(root: HtmlNode, file_path: str, lines: lis
         aria_label = (node.attr("aria-label") or "").strip()
         if not aria_label or aria_label.lower() == "dynamic":
             continue
-        visible = node.full_text()
+        visible = _accessible_text(node, respect_aria_hidden=False)
         if not visible or "dynamic" in visible.lower():
             continue
         if not any(ch.isalnum() for ch in visible):
@@ -3666,6 +3705,7 @@ _REQUIRED_PARENT_RULES: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "menuitemradio": (frozenset({"menu", "menubar"}), frozenset()),
     "treeitem": (frozenset({"tree", "group"}), frozenset()),
     "row": (frozenset({"table", "grid", "treegrid", "rowgroup"}), frozenset({"table"})),
+    "rowgroup": (frozenset({"table", "grid", "treegrid"}), frozenset({"table"})),
     "cell": (frozenset({"row"}), frozenset({"tr"})),
     "gridcell": (frozenset({"row"}), frozenset({"tr"})),
     "columnheader": (frozenset({"row"}), frozenset({"tr"})),
@@ -3679,6 +3719,12 @@ _REQUIRED_CHILDREN_RULES: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "menubar": (frozenset({"menuitem", "menuitemcheckbox", "menuitemradio"}), frozenset()),
     "tree": (frozenset({"treeitem"}), frozenset()),
     "radiogroup": (frozenset({"radio"}), frozenset({"input[type=radio]"})),
+    "table": (frozenset({"row", "rowgroup"}), frozenset({"tr", "thead", "tbody", "tfoot"})),
+    "grid": (frozenset({"row", "rowgroup"}), frozenset({"tr", "thead", "tbody", "tfoot"})),
+    "treegrid": (frozenset({"row", "rowgroup"}), frozenset({"tr", "thead", "tbody", "tfoot"})),
+    "row": (frozenset({"cell", "gridcell", "columnheader", "rowheader"}), frozenset({"td", "th"})),
+    "rowgroup": (frozenset({"row"}), frozenset({"tr"})),
+    "feed": (frozenset({"article"}), frozenset({"article"})),
 }
 
 
@@ -4710,23 +4756,23 @@ def _accessible_name_text(node: HtmlNode, id_map: dict[str, HtmlNode]) -> str:
     if labelledby:
         if labelledby.lower() == "dynamic":
             return "dynamic"
-        parts = [id_map[ref].full_text() for ref in labelledby.split() if ref in id_map]
+        parts = [_accessible_text(id_map[ref]) for ref in labelledby.split() if ref in id_map]
         joined = " ".join(" ".join(parts).split())
         if joined:
             return joined
-    text = node.full_text()
+    text = _accessible_text(node, respect_aria_hidden=True)
     if text:
         return text
-    for child in node.walk():
-        if child.tag == "img" and (child.attr("alt") or "").strip():
+    for child in _iter_visible_descendants(node):
+        if child.tag == "img" and _primary_role(child) not in {"presentation", "none"} and (child.attr("alt") or "").strip():
             return " ".join((child.attr("alt") or "").split())
-        if child.tag == "svg":
+        if child.tag == "svg" and _primary_role(child) not in {"presentation", "none"}:
             svg_label = (child.attr("aria-label") or "").strip()
             if svg_label:
                 return " ".join(svg_label.split())
             for sub in child.children:
-                if sub.tag == "title" and sub.full_text():
-                    return sub.full_text()
+                if sub.tag == "title" and _accessible_text(sub):
+                    return _accessible_text(sub)
     title = (node.attr("title") or "").strip()
     return " ".join(title.split()) if title else ""
 
@@ -5068,6 +5114,18 @@ _ARIA_ATTR_ALLOWED_ROLES: dict[str, frozenset[str]] = {
     "aria-rowindex": frozenset({"cell", "columnheader", "gridcell", "row", "rowheader"}),
     "aria-colspan": frozenset({"cell", "columnheader", "gridcell", "rowheader"}),
     "aria-rowspan": frozenset({"cell", "columnheader", "gridcell", "rowheader"}),
+    "aria-colindextext": frozenset({"cell", "columnheader", "gridcell", "rowheader"}),
+    "aria-rowindextext": frozenset({"cell", "columnheader", "gridcell", "row", "rowheader"}),
+    "aria-readonly": frozenset({
+        "checkbox", "columnheader", "combobox", "grid", "gridcell", "listbox",
+        "radiogroup", "rowheader", "searchbox", "slider", "spinbutton", "switch",
+        "textbox", "treegrid",
+    }),
+    "aria-activedescendant": frozenset({
+        "application", "combobox", "grid", "group", "listbox", "menu", "menubar",
+        "radiogroup", "row", "searchbox", "spinbutton", "tablist", "textbox",
+        "toolbar", "tree", "treegrid",
+    }),
 }
 
 
