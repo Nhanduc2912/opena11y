@@ -4043,10 +4043,10 @@ _GLOBAL_ARIA_ATTRS: frozenset[str] = frozenset({
 def check_aria_hidden_body(root: HtmlNode, file_path: str, lines: list[str]) -> list[Issue]:
     issues: list[Issue] = []
     for node in root.walk():
-        if node.tag == "body" and (node.attr("aria-hidden") or "").strip().lower() == "true":
+        if node.tag in {"html", "body"} and (node.attr("aria-hidden") or "").strip().lower() == "true":
             issues.append(_make_issue(
                 "aria-hidden-body",
-                '<body> element has aria-hidden="true", hiding the entire document from screen readers.',
+                f'<{node.tag}> element has aria-hidden="true", hiding the entire document from screen readers.',
                 file_path,
                 node.line,
                 node.column,

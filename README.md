@@ -2,7 +2,7 @@
 
 Zero-dependency, offline-first WCAG 2.1/2.2 accessibility auditor, reporter, and safe auto-fix advisor written in Python 3.11+ standard library.
 
-No headless browser, no third-party packages (`dependencies = []`), **108 WCAG rules**, **124 unit tests**.
+No headless browser, no third-party packages (`dependencies = []`), **112 WCAG rules**, **128 unit tests**.
 
 ## Requirements
 - Python `>= 3.11`
@@ -26,7 +26,7 @@ Verify it works (3-line smoke test):
 ```bash
 opena11y --version
 opena11y scan examples/good_page.html
-python -m unittest discover -s tests -q   # expected: 124 tests, OK
+python -m unittest discover -s tests -q   # expected: 128 tests, OK
 ```
 
 Prefer running without installing? Replace `opena11y` with `python -m opena11y`.
@@ -53,7 +53,7 @@ python -m opena11y fix examples/bad_page.html --dry-run
 python -m opena11y fix examples/bad_page.html --diff
 python -m opena11y fix examples/bad_page.html --interactive
 
-# Browse or filter the 108 built-in rules
+# Browse or filter the 112 built-in rules
 python -m opena11y rules
 python -m opena11y rules --fixable --format md
 python -m opena11y rules --severity critical --wcag 1.1.1
@@ -68,12 +68,12 @@ python -m opena11y contrast "oklch(from #1d4ed8 calc(l * 0.7) c h)" "#ffffff" --
 | --- | --- |
 | `opena11y scan <path>` | Scan HTML, CSS, and optional framework templates (`.jsx`, `.tsx`, `.vue`, `.svelte`, `.astro` via `--templates`). Supports `--baseline`, `--min-score`, `--min-severity`, `--fail-on`, `--rule`, `--watch`. |
 | `opena11y fix <path>` | Preview (`--dry-run`, `--diff`, `--format json\|html`), review (`--interactive`), or apply (`--apply`) non-destructive auto-fixes while respecting `.opena11y.json` and `.opena11yignore`. |
-| `opena11y rules` | List all 108 WCAG 2.1/2.2 rules with severity, WCAG criterion, and fixable status. |
+| `opena11y rules` | List all 112 WCAG 2.1/2.2 rules with severity, WCAG criterion, and fixable status. |
 | `opena11y contrast <fg> <bg>` | Compute contrast ratio across modern CSS colors (`hex`, `rgb`, `hsl`, `hwb`, `lab`, `lch`, `oklab`, `oklch`, `color()`, `light-dark()`, `color-mix()`, relative colors) for AA/AAA. |
 | `opena11y init` | Scaffold starter `.opena11y.json` and `.opena11yignore`. |
 
 ## Capabilities Summary
-- **108 WCAG 2.1/2.2 rules** covering document structure & navigation, media/forms/interactive controls, ARIA semantics, contrast (CSS Color 4/5, custom properties, nesting, `@media`, local stylesheets), target size, and focus appearance.
+- **112 WCAG 2.1/2.2 rules** covering document structure & navigation, media/forms/interactive controls, ARIA semantics, contrast (CSS Color 4/5, custom properties, nesting, `@media`, local stylesheets), target size, and focus appearance.
 - **8 report formats**: `text`, `json`, `md`, `csv`, `sarif` (v2.1.0 with WCAG `helpUri` and `fixable` metadata), `github` annotations, `junit` XML, and self-contained interactive `html`.
 - **Safe auto-fixes**: `html-lang`, `html-lang-valid`, `valid-lang`, `img-alt`, `meta-viewport-zoom`, `table-headers`, `media-autoplay`, `aria-hidden-body`, `avoid-inline-spacing`, `tabindex-positive`, `aria-deprecated-role`, `focusable-disabled`, `no-redundant-role`, `aria-unsupported-elements`.
 - **CI integration**: Pre-commit hook ([`.pre-commit-hooks.yaml`](.pre-commit-hooks.yaml)) and GitHub Actions workflow template ([`examples/ci/opena11y-workflow.yml`](examples/ci/opena11y-workflow.yml)).
@@ -119,7 +119,7 @@ All changes to this repository must follow both skills:
 ## Project Layout
 ```text
 opena11y/     # Core package (cli, config, contrast, fixer, models, parser, reporters, rules, scanner, templates)
-tests/        # 124 unittest cases covering CLI, config, contrast, reporters, rules, scanner/fixer, templates
+tests/        # 128 unittest cases covering CLI, config, contrast, reporters, rules, scanner/fixer, templates
 examples/     # Sample good/bad HTML pages and CI workflow template
 ROADMAP.md    # Planned rules and enhancements
 ```

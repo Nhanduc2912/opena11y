@@ -578,6 +578,50 @@ class TemplateAdapterTests(unittest.TestCase):
         svelte_report = scan_file(svelte)
         self.assertEqual([(i.rule_id, i.line) for i in svelte_report.issues], [("form-label", 2)])
 
+    def test_numeric_aria_bindings_and_jsx_background_image_gradient(self) -> None:
+        tsx = self.root / "NumericAriaAndGrad.tsx"
+        tsx.write_text(
+            "export function SliderAndBanner() {\n"
+            "  return (\n"
+            "    <main>\n"
+            "      <h1>Title</h1>\n"
+            "      <div role=\"heading\" aria-level={3}>Skipped</div>\n"
+            "      <div role=\"slider\" aria-label=\"Vol\" aria-valuenow={150} aria-valuemin={0} aria-valuemax={100} />\n"
+            "      <p style={{ color: '#9ca3af', backgroundImage: 'linear-gradient(#e5e7eb, #f3f4f6)' }}>Low</p>\n"
+            "    </main>\n"
+            "  );\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        tsx_report = scan_file(tsx)
+        self.assertEqual(
+            [(i.rule_id, i.line) for i in tsx_report.issues],
+            [("heading-order", 5), ("aria-numeric-range", 6), ("color-contrast", 7)],
+        )
+
+        vue = self.root / "NumericAria.vue"
+        vue.write_text(
+            "<template>\n"
+            "  <main>\n"
+            "    <div role=\"heading\" :aria-level=\"0\">Bad level</div>\n"
+            "    <div role=\"slider\" aria-label=\"Gain\" :aria-valuenow=\"50\" :aria-valuemin=\"0\" :aria-valuemax=\"100\"></div>\n"
+            "  </main>\n"
+            "</template>\n",
+            encoding="utf-8",
+        )
+        vue_report = scan_file(vue)
+        self.assertEqual([(i.rule_id, i.line) for i in vue_report.issues], [("aria-level-valid", 3)])
+
+        svelte = self.root / "NumericAria.svelte"
+        svelte.write_text(
+            "<main>\n"
+            "  <div role=\"progressbar\" aria-label=\"Load\" aria-valuenow={120} aria-valuemin={0} aria-valuemax={100}></div>\n"
+            "</main>\n",
+            encoding="utf-8",
+        )
+        svelte_report = scan_file(svelte)
+        self.assertEqual([(i.rule_id, i.line) for i in svelte_report.issues], [("aria-numeric-range", 2)])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -242,6 +242,16 @@ class ScannerAndFixerTests(unittest.TestCase):
         self.assertNotIn("aria-hidden", fixed)
         self.assertEqual(scan_path(doc).total_issues, 0)
 
+        html_doc = self.root / "hidden_html.html"
+        html_doc.write_text(
+            '<html lang="en" aria-hidden="true"><head><title>Root Hidden</title></head>'
+            '<body><main>Content</main></body></html>',
+            encoding="utf-8",
+        )
+        html_changes = fix_path(html_doc, apply=True)
+        self.assertEqual([c.rule_id for c in html_changes], ["aria-hidden-body"])
+        self.assertEqual(scan_path(html_doc).total_issues, 0)
+
     def test_fixer_unlocks_inline_text_spacing(self) -> None:
         doc = self.root / "spacing.html"
         doc.write_text(

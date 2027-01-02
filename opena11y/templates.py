@@ -64,6 +64,7 @@ _VUE_TEXT_DIRECTIVE_TAG_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _VUE_INTERPOLATION_RE = re.compile(r"\{\{.*?\}\}", re.DOTALL)
+_NUMERIC_LITERAL_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$")
 _SVELTE_SCRIPT_RE = re.compile(r"<script(?:\s[^>]*)?>.*?</script\s*>", re.IGNORECASE | re.DOTALL)
 _ASTRO_FRONTMATTER_RE = re.compile(r"\A[ \t]*---[ \t]*\r?\n.*?\r?\n---(?=[ \t]*(?:\r?\n|$))", re.DOTALL)
 _ASTRO_SCRIPT_RE = re.compile(r"<script(?:\s[^>]*)?>.*?</script\s*>", re.IGNORECASE | re.DOTALL)
@@ -152,7 +153,7 @@ def _extract_vue_template(source: str) -> str:
             if (val.startswith("'") and val.endswith("'")) or (val.startswith('"') and val.endswith('"')):
                 literal = val[1:-1].replace('"', "&quot;")
                 return f'{attr_name}="{literal}"'
-            if attr_name.startswith("aria-") and val in ("true", "false"):
+            if attr_name.startswith("aria-") and (val in ("true", "false") or _NUMERIC_LITERAL_RE.match(val)):
                 return f'{attr_name}="{val}"'
             return f'{attr_name}="dynamic"'
         if attr_name == "style" and val.startswith("{") and val.endswith("}"):
@@ -194,6 +195,7 @@ _JSX_STYLE_PROP_MAP: dict[str, tuple[str, bool]] = {
     "color": ("color", False),
     "background": ("background", False),
     "backgroundColor": ("background-color", False),
+    "backgroundImage": ("background-image", False),
     "opacity": ("opacity", False),
     "display": ("display", False),
     "visibility": ("visibility", False),
@@ -366,7 +368,7 @@ def _normalize_jsx_attrs(raw_attrs: str) -> str:
                     out.append(f"{mapped_name.lower()}{newlines}")
                 else:
                     out.append(newlines)
-            elif mapped_name.lower().startswith("aria-") and expr_strip in ("true", "false"):
+            elif mapped_name.lower().startswith("aria-") and (expr_strip in ("true", "false") or _NUMERIC_LITERAL_RE.match(expr_strip)):
                 out.append(f'{mapped_name}="{expr_strip}"{newlines}')
             elif mapped_name.lower() == "onpaste" and _PASTE_BLOCK_EXPR_RE.search(expr_strip):
                 out.append(f'onpaste="preventDefault"{newlines}')
@@ -525,7 +527,7 @@ def _normalize_svelte_attrs(raw_attrs: str) -> str:
                     out.append(f"{lower_name}{newlines}")
                 else:
                     out.append(newlines)
-            elif lower_name.startswith("aria-") and expr_strip in ("true", "false"):
+            elif lower_name.startswith("aria-") and (expr_strip in ("true", "false") or _NUMERIC_LITERAL_RE.match(expr_strip)):
                 out.append(f'{attr_name}="{expr_strip}"{newlines}')
             else:
                 out.append(f'{attr_name}="dynamic"{newlines}')

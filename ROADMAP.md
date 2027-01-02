@@ -109,3 +109,9 @@
 - [x] Top-level `/` font shorthand splitting for `calc()`/`min()`/`max()`/`clamp()` sizes with line-heights, plus positioned `radial-gradient()` and unitless `0` angle gradient contrast support
 - [x] Boolean `inert` attribute normalization across JSX/TSX, Vue, and Svelte templates, plus safe auto-fixes for `valid-lang` and expanded `no-redundant-role` (`<a>`, `<img>`, `<th>`)
 - [x] WCAG 3.1.2 QuickRef anchor (`#language-of-parts`) coverage across SARIF/HTML reports and `svelte`/`astro` support in `.pre-commit-hooks.yaml`
+
+## Phase 19: 112 WCAG/ARIA Rules, Accessible-Tree Name Fidelity, Background-Image Contrast & Numeric ARIA Bindings (Complete)
+- [x] 4 new WCAG 2.1/2.2 & WAI-ARIA rules (112 total): `frame-title`, `css-orientation-lock` (WCAG 1.3.4), `role-img-focusable`, and `aria-conditional-attr`, plus WCAG 1.3.4 QuickRef anchor (`#orientation`) across SARIF/HTML reports
+- [x] Accessible name & visible text precision (`aria-hidden="true"`, `hidden`, `inert` subtree exclusion in `_has_accessible_name` / `_accessible_name_text`), focusable `role="separator"` `aria-valuenow` checks, and expanded WAI-ARIA 1.2 parent/child/allowed attribute coverage (`rowgroup`, `table`/`grid`/`treegrid`, `row`, `feed`, `aria-readonly`, `aria-activedescendant`, `aria-colindextext`, `aria-rowindextext`)
+- [x] CSS `background-image` gradient evaluation and alpha compositing over `background-color` in cascade order across `color-contrast` and `focus-appearance`
+- [x] Numeric `aria-*` binding preservation across JSX/TSX, Vue, and Svelte templates, JSX/Vue `backgroundImage` style extraction, and `aria-hidden-body` detection/auto-fix coverage for `<html>`

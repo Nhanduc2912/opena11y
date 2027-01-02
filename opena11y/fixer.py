@@ -46,7 +46,7 @@ _VIDEO_AUTOPLAY_RE = re.compile(
     re.IGNORECASE,
 )
 _BODY_ARIA_HIDDEN_RE = re.compile(
-    r"<body([^>]*?)(?<![a-zA-Z0-9_:-])aria-hidden\s*=\s*(['\"])\s*true\s*\2([^>]*)>",
+    r"<(html|body)([^>]*?)(?<![a-zA-Z0-9_:-])aria-hidden\s*=\s*(['\"])\s*true\s*\3([^>]*)>",
     re.IGNORECASE | re.DOTALL,
 )
 _VIEWPORT_META_RE = re.compile(
@@ -331,22 +331,23 @@ def fix_html_text(
         updated = _VIDEO_AUTOPLAY_RE.sub(_fix_video_autoplay, updated)
 
     def _fix_body_aria_hidden(match: re.Match[str]) -> str:
-        before = match.group(1)
-        after = match.group(3)
+        tag_name = match.group(1)
+        before = match.group(2)
+        after = match.group(4)
         line = updated[: match.start()].count("\n") + 1
         changes.append(FixChange(
             file_path=file_path,
             rule_id="aria-hidden-body",
             line=line,
-            description='Removed aria-hidden="true" from <body> so assistive tech can access the page.',
+            description=f'Removed aria-hidden="true" from <{tag_name.lower()}> so assistive tech can access the page.',
         ))
         joined = f"{before.rstrip()}{after}" if (before.strip() and after.strip()) else f"{before.strip()}{after.strip()}"
         if joined and not joined[0].isspace():
             joined = " " + joined
-        return f"<body{joined}>"
+        return f"<{tag_name}{joined}>"
 
     if "aria-hidden-body" not in disabled:
-        updated = _BODY_ARIA_HIDDEN_RE.sub(_fix_body_aria_hidden, updated, count=1)
+        updated = _BODY_ARIA_HIDDEN_RE.sub(_fix_body_aria_hidden, updated)
 
     def _fix_inline_spacing(match: re.Match[str]) -> str:
         tag_name = match.group(1)
